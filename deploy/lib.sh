@@ -51,12 +51,19 @@ SITE_KEYS="TWAG_IP NODE_LOOPBACK AAA_IP AAA_PORT PGW_GTPC_IP PGW_GTPU_IP MCC MNC
  ACCESS_IF ACCESS_VLAN ACCESS_GATEWAY_IP ACCESS_NETMASK ACCESS_DNS DHCP_LEASE_SEC WIFI_POOL RADIUS_SECRET AP_SUBNETS GTP_TABLE
  NODE_NAME TRANSIT_IF TRANSIT_IP TRANSIT_PREFIX TRANSIT_GW TRANSIT_MTU TRANSIT_TABLE OSPF_AREA OSPF_IMPORT_NETS OSPF_DENY_NETS
  OSPF_AUTH_KEY OSPF_HELLO OSPF_DEAD OSPF_COST OSPF_BFD OSPF_BFD_INTERVAL OSPF_BFD_MULTIPLIER
- MGMT_IP NODE_ID PEER_NODE_NAME PEER_MGMT_IP PEER_TRANSIT_IP PEER_LOOPBACK"
+ MGMT_IP NODE_ID PEER_NODE_NAME PEER_MGMT_IP PEER_TRANSIT_IP PEER_LOOPBACK
+ ACCESS_MODE DHCP_INTERFACE_MTU AUTH_ONLY_SESSION_TIMEOUT
+ RADSEC_ENABLED RADSEC_LISTEN RADSEC_CERT RADSEC_KEY RADSEC_CLIENT_CA RADSEC_REQUIRE_CLIENT_CERT
+ TUNNEL_ENABLED TUNNEL_LOCAL_IP TUNNEL_ALLOWED_SOURCES TUNNEL_IDLE_TIMEOUT TUNNEL_INNER_VLAN TUNNEL_GRE_KEY TUNNEL_MTU
+ TUNNEL_MANAGE_BRIDGE TUNNEL_PORT_ISOLATION TUNNEL_REFLECT_KEEPALIVE FIREWALL"
 read_site() { # read_site FILE
 	local k v line
 	for k in $SITE_KEYS; do printf -v "$k" '%s' ''; done
 	AAA_PORT=3868 DEFAULT_APN=wifi S2A_SOURCE=node STA_IDENTITY=node DHCP_LEASE_SEC=600 GTP_TABLE=210 TRANSIT_TABLE=211
-	TRANSIT_PREFIX=24 OSPF_AREA=0.0.0.0
+	TRANSIT_PREFIX=24 OSPF_AREA=0.0.0.0 ACCESS_MODE=auth_only RADSEC_ENABLED=no RADSEC_LISTEN=0.0.0.0:2083
+	RADSEC_CERT=/etc/easyagw/radsec/server.pem RADSEC_KEY=/etc/easyagw/radsec/server.key RADSEC_CLIENT_CA=/etc/easyagw/radsec/ap-ca.pem
+	RADSEC_REQUIRE_CLIENT_CERT=yes TUNNEL_IDLE_TIMEOUT=300 TUNNEL_INNER_VLAN=0 TUNNEL_GRE_KEY=0 TUNNEL_MTU=1462
+	TUNNEL_MANAGE_BRIDGE=yes TUNNEL_PORT_ISOLATION=yes TUNNEL_REFLECT_KEEPALIVE=yes FIREWALL=yes
 	while IFS= read -r line || [ -n "$line" ]; do
 		# split at the first "=": read with IFS="=" would drop the "=" a base64 value ends with
 		k=${line%%=*} v=''
@@ -115,10 +122,23 @@ uint_in() { # uint_in KEY MIN MAX
 	[[ ${!1} =~ ^[0-9]{1,6}$ ]] && [ "${!1}" -ge "$2" ] && [ "${!1}" -le "$3" ] || die "$1 must be $2 to $3: '${!1}'"
 }
 
-# check_site: the checks every script runs (install.sh and network.sh). Sets MNC3, MNC_LENGTH, REALM, WLAN_REALM.
+uint_range() { # uint_range KEY MIN MAX: like uint_in, for values up to 10 digits (GRE key)
+	[[ ${!1} =~ ^[0-9]{1,10}$ ]] && [ "${!1}" -ge "$2" ] && [ "${!1}" -le "$3" ] || die "$1 must be $2 to $3: '${!1}'"
+}
+yesno() { # yesno KEY...: each must be yes or no
+	local k
+	for k in "$@"; do case ${!k} in yes | no) ;; *) die "$k must be yes or no: '${!k}'" ;; esac; done
+}
+radsec_path() { # radsec_path KEY: an absolute path under /etc/easyagw/radsec/ (where the management API writes the files)
+	[[ ${!1} =~ ^/etc/easyagw/radsec/[A-Za-z0-9._-]+$ ]] || die "$1 must be a file directly under /etc/easyagw/radsec/: '${!1}'"
+}
+
+# check_site: the checks every script runs (install.sh and network.sh). Sets MNC3, MNC_LENGTH, REALM, WLAN_REALM, and the derived
+# TUNNEL_ON (yes/no), ACCESS_SIDE (yes when the daemon has an access interface: vlan, tunnel bridge, or an NIC given) and RADSEC_PORT.
 check_site() {
-	need_set TWAG_IP AAA_IP PGW_GTPC_IP MCC MNC ACCESS_IF ACCESS_GATEWAY_IP ACCESS_NETMASK ACCESS_DNS RADIUS_SECRET AP_SUBNETS
-	need_ipv4 TWAG_IP AAA_IP PGW_GTPC_IP ACCESS_GATEWAY_IP ACCESS_NETMASK
+	local d
+	need_set TWAG_IP AAA_IP PGW_GTPC_IP MCC MNC RADIUS_SECRET AP_SUBNETS
+	need_ipv4 TWAG_IP AAA_IP PGW_GTPC_IP
 	[ -z "$PGW_GTPU_IP" ] || need_ipv4 PGW_GTPU_IP
 	[ -z "$NODE_LOOPBACK" ] || need_ipv4 NODE_LOOPBACK
 	[ "$TWAG_IP" != "$AAA_IP" ] || die "TWAG_IP and AAA_IP must be two addresses"
@@ -132,17 +152,58 @@ check_site() {
 	if [ "$S2A_SOURCE" = node ] || [ "$STA_IDENTITY" = node ]; then
 		need_set NODE_LOOPBACK # the node's own S2a GTP peer and Diameter identity
 	fi
-	[[ $ACCESS_IF =~ ^[A-Za-z0-9_.-]{1,15}$ ]] || die "ACCESS_IF is not an interface name: '$ACCESS_IF'"
-	[ -z "$ACCESS_VLAN" ] || uint_in ACCESS_VLAN 1 4094
-	ACCESS_PREFIX=$(mask2prefix "$ACCESS_NETMASK") || die "ACCESS_NETMASK is not a contiguous netmask: '$ACCESS_NETMASK'"
-	[ "$ACCESS_PREFIX" -ge 8 ] && [ "$ACCESS_PREFIX" -le 30 ] || die "ACCESS_NETMASK must be a /8 to /30: '$ACCESS_NETMASK'"
-	local d
-	for d in $ACCESS_DNS; do ipv4 "$d" || die "ACCESS_DNS in $SITE: '$d' is not an IPv4 address"; done
+	# --- the access modes: auth_only needs no access NIC; tunnel makes the access interface a bridge of GRE ports; vlan needs the NIC
+	case $ACCESS_MODE in auth_only | tunnel | vlan) ;; *) die "ACCESS_MODE must be auth_only, tunnel or vlan: '$ACCESS_MODE'" ;; esac
+	yesno RADSEC_ENABLED RADSEC_REQUIRE_CLIENT_CERT TUNNEL_MANAGE_BRIDGE TUNNEL_PORT_ISOLATION TUNNEL_REFLECT_KEEPALIVE FIREWALL
+	[ -z "$TUNNEL_ENABLED" ] || yesno TUNNEL_ENABLED
+	TUNNEL_ON=no
+	if [ "$ACCESS_MODE" = tunnel ]; then
+		[ "$TUNNEL_ENABLED" != no ] || die "ACCESS_MODE=tunnel needs the tunnel terminator: TUNNEL_ENABLED must not be no"
+		TUNNEL_ON=yes
+	elif [ "$TUNNEL_ENABLED" = yes ]; then
+		TUNNEL_ON=yes # tunnel is used by an AP group or an SSID of the daemon's live config
+	fi
+	if [ "$TUNNEL_ON" = yes ]; then
+		[ -z "$ACCESS_VLAN" ] || die "ACCESS_VLAN cannot be used with the tunnel terminator: the access interface is a bridge of GRE ports (TUNNEL_INNER_VLAN is the tag inside the tunnel)"
+		ACCESS_IF=${ACCESS_IF:-br-agw}
+		TUNNEL_LOCAL_IP=${TUNNEL_LOCAL_IP:-$TWAG_IP}
+		need_ipv4 TUNNEL_LOCAL_IP
+		[ "$TUNNEL_LOCAL_IP" != "$NODE_LOOPBACK" ] || die "TUNNEL_LOCAL_IP and NODE_LOOPBACK must be two addresses"
+		[ -z "$NODE_ID" ] || [ "$TUNNEL_LOCAL_IP" = "$TWAG_IP" ] || die "on a pair node TUNNEL_LOCAL_IP must be TWAG_IP (the floating address the HA controller moves); leave it empty"
+		need_set TUNNEL_ALLOWED_SOURCES
+		for d in $TUNNEL_ALLOWED_SOURCES; do cidr4 "$d" || die "TUNNEL_ALLOWED_SOURCES in $SITE: '$d' is not a network in CIDR form"; done
+		uint_in TUNNEL_IDLE_TIMEOUT 0 86400
+		uint_in TUNNEL_INNER_VLAN 0 4094
+		uint_range TUNNEL_GRE_KEY 0 4294967295
+		uint_in TUNNEL_MTU 576 9000
+	fi
+	[ "$ACCESS_MODE" != vlan ] || need_set ACCESS_IF
+	ACCESS_SIDE=no
+	if [ "$ACCESS_MODE" != auth_only ] || [ "$TUNNEL_ON" = yes ] || [ -n "$ACCESS_IF" ]; then
+		ACCESS_SIDE=yes
+		need_set ACCESS_IF ACCESS_GATEWAY_IP ACCESS_NETMASK ACCESS_DNS
+		need_ipv4 ACCESS_GATEWAY_IP ACCESS_NETMASK
+		[[ $ACCESS_IF =~ ^[A-Za-z0-9_.-]{1,15}$ ]] || die "ACCESS_IF is not an interface name: '$ACCESS_IF'"
+		[ -z "$ACCESS_VLAN" ] || uint_in ACCESS_VLAN 1 4094
+		ACCESS_PREFIX=$(mask2prefix "$ACCESS_NETMASK") || die "ACCESS_NETMASK is not a contiguous netmask: '$ACCESS_NETMASK'"
+		[ "$ACCESS_PREFIX" -ge 8 ] && [ "$ACCESS_PREFIX" -le 30 ] || die "ACCESS_NETMASK must be a /8 to /30: '$ACCESS_NETMASK'"
+		for d in $ACCESS_DNS; do ipv4 "$d" || die "ACCESS_DNS in $SITE: '$d' is not an IPv4 address"; done
+	else
+		[ -z "$ACCESS_VLAN" ] || die "ACCESS_VLAN needs ACCESS_IF (the NIC the VLAN sits on)"
+	fi
+	[ -z "$DHCP_INTERFACE_MTU" ] || uint_in DHCP_INTERFACE_MTU 576 9000
+	[ -z "$AUTH_ONLY_SESSION_TIMEOUT" ] || uint_in AUTH_ONLY_SESSION_TIMEOUT 0 999999
+	[[ $RADSEC_LISTEN =~ ^([0-9.]+):([0-9]{1,5})$ ]] || die "RADSEC_LISTEN must be IPv4:port: '$RADSEC_LISTEN'"
+	RADSEC_PORT=${BASH_REMATCH[2]}
+	ipv4 "${BASH_REMATCH[1]}" && [ "$RADSEC_PORT" -ge 1 ] && [ "$RADSEC_PORT" -le 65535 ] || die "RADSEC_LISTEN must be IPv4:port: '$RADSEC_LISTEN'"
+	radsec_path RADSEC_CERT
+	radsec_path RADSEC_KEY
+	radsec_path RADSEC_CLIENT_CA
 	uint_in DHCP_LEASE_SEC 60 86400
 	for d in $AP_SUBNETS; do cidr4 "$d" || die "AP_SUBNETS in $SITE: '$d' is not a network in CIDR form"; done
 	if [ -n "$WIFI_POOL" ]; then
 		cidr4 "$WIFI_POOL" || die "WIFI_POOL must be a network in CIDR form: '$WIFI_POOL'"
-		in_cidr "$ACCESS_GATEWAY_IP" "$WIFI_POOL" || die "ACCESS_GATEWAY_IP $ACCESS_GATEWAY_IP is not inside WIFI_POOL $WIFI_POOL"
+		[ "$ACCESS_SIDE" = no ] || in_cidr "$ACCESS_GATEWAY_IP" "$WIFI_POOL" || die "ACCESS_GATEWAY_IP $ACCESS_GATEWAY_IP is not inside WIFI_POOL $WIFI_POOL"
 	fi
 	[ "${#RADIUS_SECRET}" -ge 8 ] && [ "${#RADIUS_SECRET}" -le 128 ] || die "RADIUS_SECRET must be 8 to 128 characters"
 	[[ $RADIUS_SECRET =~ ^[A-Za-z0-9._+/=@%^~:,-]+$ ]] || die "RADIUS_SECRET may use letters, digits and . _ + / = @ % ^ ~ : , - only"

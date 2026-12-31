@@ -12,7 +12,7 @@ import (
 )
 
 // kitUnits are the systemd units this API shows, starts, stops and restarts.
-var kitUnits = []string{"easyagw.service", "easyagw-api.service", "frr.service"}
+var kitUnits = []string{"easyagw.service", "easyagw-api.service", "frr.service", "easyagw-fw.service"}
 
 func contains(l []string, v string) bool {
 	for _, x := range l {
@@ -248,9 +248,11 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request, o *Owner) {
 		"owner":    map[string]any{"manager_name": o.ManagerName, "manager_url": o.ManagerURL, "claimed_at": o.ClaimedAt},
 		"floating": s.floatingState(ctx, site),
 	}
+	out["access"] = map[string]any{"default_mode": orStr(site["ACCESS_MODE"], "auth_only"), "radsec": site["RADSEC_ENABLED"] == "yes"}
 	if st, b, _, err := s.daemon(ctx, "GET", "/api/v1/status", nil); err == nil && st == 200 {
 		out["twag"] = jsonRaw(b)
 		out["role"] = jsonGet(b, "role")
+		out["access"] = accessSummary(out["access"].(map[string]any), b)
 	} else {
 		out["twag_error"] = "the gateway daemon does not answer on this node"
 		out["role"] = orStr(s.roleFile(), "unknown")
@@ -259,6 +261,28 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request, o *Owner) {
 	out["pending"] = s.pend.view(s.cfg.Now())
 	s.netMu.Unlock()
 	s.json(w, 200, out)
+}
+
+// accessSummary adds what the daemon says about the access modes to the node's access block: the active sessions by access
+// mode and the tunnel terminator (enabled, count), taken from the daemon's status.
+func accessSummary(acc map[string]any, daemonStatus []byte) map[string]any {
+	var d struct {
+		Sessions struct {
+			ByAccessMode map[string]any `json:"active_by_access_mode"`
+		} `json:"sessions"`
+		Tunnels map[string]any `json:"tunnels"`
+	}
+	_ = json.Unmarshal(daemonStatus, &d)
+	acc["active_by_access_mode"] = d.Sessions.ByAccessMode
+	if d.Sessions.ByAccessMode == nil {
+		acc["active_by_access_mode"] = map[string]any{}
+	}
+	if d.Tunnels != nil {
+		acc["tunnels"] = d.Tunnels
+	} else {
+		acc["tunnels"] = map[string]any{"enabled": false, "count": 0}
+	}
+	return acc
 }
 
 // jsonRaw and jsonGet read the daemon's JSON without a struct for each answer.

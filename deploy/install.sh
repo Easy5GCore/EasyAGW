@@ -101,10 +101,28 @@ check_site
 [ -z "$NODE_ID" ] || HA=1
 [ "$HA" = 0 ] || need_set NODE_LOOPBACK
 
-# --- render everything into a staging directory first
-A=$ACCESS_IF
-[ -z "$ACCESS_VLAN" ] || A=$ACCESS_IF.$ACCESS_VLAN
 join() { local IFS=,; echo "$*"; }
+# --- render everything into a staging directory first
+# The access interface: the NIC, its VLAN sub-interface, or the tunnel bridge. An auth_only site without an access NIC
+# gets placeholders the daemon validates (loopback, the service address as the gateway) and the access side switched off.
+ACCESS_ON=true DHCP_MTU='' AUTH_ONLY_BLOCK='' TUNNEL_BLOCK='' MODPROBE_TUNNEL='' MODULES_EXTRA=''
+if [ "$ACCESS_SIDE" = yes ]; then
+	A=$ACCESS_IF
+	[ -z "$ACCESS_VLAN" ] || A=$ACCESS_IF.$ACCESS_VLAN
+else
+	A=lo ACCESS_ON=false ACCESS_GATEWAY_IP=$TWAG_IP ACCESS_NETMASK=255.255.255.255 ACCESS_DNS=''
+fi
+[ -z "$DHCP_INTERFACE_MTU" ] || DHCP_MTU="    interface_mtu: $DHCP_INTERFACE_MTU"$'\n'
+[ -z "$AUTH_ONLY_SESSION_TIMEOUT" ] || AUTH_ONLY_BLOCK="auth_only:"$'\n'"  session_timeout_seconds: $AUTH_ONLY_SESSION_TIMEOUT"$'\n\n'
+b() { [ "$1" = yes ] && echo true || echo false; }
+RADSEC_ENABLED_B=$(b "$RADSEC_ENABLED") RADSEC_REQUIRE_B=$(b "$RADSEC_REQUIRE_CLIENT_CERT")
+if [ "$TUNNEL_ON" = yes ]; then
+	TUNNEL_BLOCK="tunnel:"$'\n'"  enabled: true"$'\n'"  local_ip: $TUNNEL_LOCAL_IP"$'\n'"  allowed_source_subnets: [$(join $TUNNEL_ALLOWED_SOURCES | sed 's/,/, /g')]"$'\n'
+	TUNNEL_BLOCK+="  idle_timeout_seconds: $TUNNEL_IDLE_TIMEOUT"$'\n'"  inner_vlan_id: $TUNNEL_INNER_VLAN"$'\n'"  gre_key: $TUNNEL_GRE_KEY"$'\n'"  mtu: $TUNNEL_MTU"$'\n'
+	TUNNEL_BLOCK+="  manage_bridge: $(b "$TUNNEL_MANAGE_BRIDGE")"$'\n'"  port_isolation: $(b "$TUNNEL_PORT_ISOLATION")"$'\n'"  reflect_keepalive: $(b "$TUNNEL_REFLECT_KEEPALIVE")"$'\n\n'
+	MODPROBE_TUNNEL="ExecStartPre=+/usr/sbin/modprobe ip_gre"$'\n'"ExecStartPre=+/usr/sbin/modprobe bridge"$'\n'
+	MODULES_EXTRA=$'ip_gre\nbridge\n'
+fi
 # shellcheck disable=SC2086
 DNS_LIST=$(join $ACCESS_DNS | sed 's/,/, /g')
 # shellcheck disable=SC2086
@@ -122,7 +140,8 @@ render() { # render <template> <out>
 	t=${t%x}
 	local k v
 	for k in NODE_NAME REALM WLAN_REALM MCC MNC ACCESS_GATEWAY_IP ACCESS_NETMASK DHCP_LEASE_SEC TWAG_IP DEFAULT_APN AAA_IP AAA_PORT \
-		PGW_GTPC_IP GTP_TABLE DNS_LIST AP_LIST STA_ORIGIN GTP_LOCAL HA_NODE_LOOPBACK INITIAL_ROLE; do
+		PGW_GTPC_IP GTP_TABLE DNS_LIST AP_LIST STA_ORIGIN GTP_LOCAL HA_NODE_LOOPBACK INITIAL_ROLE ACCESS_MODE ACCESS_ON DHCP_MTU \
+		AUTH_ONLY_BLOCK TUNNEL_BLOCK MODPROBE_TUNNEL RADSEC_ENABLED_B RADSEC_LISTEN RADSEC_CERT RADSEC_KEY RADSEC_CLIENT_CA RADSEC_REQUIRE_B; do
 		v=${!k}
 		t=${t//@$k@/$v}
 	done
@@ -140,7 +159,7 @@ ST=$(mktemp -d)
 trap 'rm -rf -- "$ST"' EXIT
 render "$D/easyagw.yaml.in" "$ST/config.yaml"
 render "$D/easyagw.service.in" "$ST/easyagw.service"
-printf '# The kernel GTP module (EasyAGW, deploy/install.sh)\ngtp\n' >"$ST/modules.conf"
+printf '# The kernel modules of EasyAGW (deploy/install.sh)\ngtp\n%s' "$MODULES_EXTRA" >"$ST/modules.conf"
 cat >"$ST/logrotate" <<'X'
 /var/log/easyagw/*.log {
 	weekly
@@ -178,7 +197,7 @@ if [ "$DRY" = 1 ] && ! getent group easyagw >/dev/null; then FILES[0]="$CFG|conf
 
 if [ "$DRY" = 1 ]; then
 	if [ "$PRINT" = 1 ]; then print_files; exit 0; fi
-	say "dry run: $NODE_NAME, access $A, HA=$HA, initial role $INITIAL_ROLE"
+	say "dry run: $NODE_NAME, access $A (mode $ACCESS_MODE, tunnel $TUNNEL_ON), HA=$HA, initial role $INITIAL_ROLE"
 	report_files
 	exit 0
 fi
@@ -192,6 +211,10 @@ if ! modinfo gtp >/dev/null 2>&1 && [ ! -d /sys/module/gtp ]; then
 fi
 modprobe gtp || die "modprobe gtp failed"
 say "kernel $(uname -r): gtp module loaded"
+if [ "$TUNNEL_ON" = yes ]; then
+	modprobe ip_gre && modprobe bridge || die "the tunnel terminator needs the ip_gre and bridge kernel modules (Ubuntu: linux-modules-extra-$(uname -r))"
+	say "ip_gre and bridge modules loaded"
+fi
 
 # --- the build: from this checkout at a pinned commit, or the binaries given
 NEWBIN=0 VERSION='' GOT='' APIARG=()
@@ -274,6 +297,26 @@ if [ ! -s /etc/easyagw/admin.token ]; then
 fi
 chown root:easyagw /etc/easyagw/admin.token
 chmod 0640 /etc/easyagw/admin.token
+
+# --- RadSec: the directory the management API writes the certificates to (group easyagw reads it). With RadSec on, the
+# files must exist before the daemon starts. A missing server certificate and key are made self-signed (replace them with
+# POST /api/v1/radsec/stage and /activate); the client CA that signed the APs' certificates cannot be made up.
+install -d -m 0750 -o root -g easyagw /etc/easyagw/radsec
+if [ "$RADSEC_ENABLED" = yes ]; then
+	if [ ! -s "$RADSEC_CERT" ] && [ ! -s "$RADSEC_KEY" ]; then
+		umask 077
+		openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 -subj "/CN=easyagw-radsec" \
+			-addext "subjectAltName=IP:$TWAG_IP" -keyout "$RADSEC_KEY" -out "$RADSEC_CERT" 2>/dev/null
+		umask 022
+		chown root:easyagw "$RADSEC_KEY" "$RADSEC_CERT"
+		chmod 0640 "$RADSEC_KEY" "$RADSEC_CERT"
+		echo "made the self-signed RadSec server certificate $RADSEC_CERT (SAN IP $TWAG_IP)"
+	fi
+	[ -s "$RADSEC_CERT" ] && [ -s "$RADSEC_KEY" ] || die "RADSEC_ENABLED=yes: $RADSEC_CERT and $RADSEC_KEY must both exist"
+	if [ "$RADSEC_REQUIRE_CLIENT_CERT" = yes ] && [ ! -s "$RADSEC_CLIENT_CA" ]; then
+		die "RADSEC_ENABLED=yes needs the CA that signed the APs' certificates in $RADSEC_CLIENT_CA (POST /api/v1/radsec/stage with client_ca, then /activate), or RADSEC_REQUIRE_CLIENT_CERT=no (lab only)"
+	fi
+fi
 
 # --- the files
 put_all

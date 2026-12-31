@@ -61,6 +61,10 @@ func (s *Server) classify(p string) (fileSpec, bool) {
 	switch {
 	case p == s.cfg.Config:
 		return fileSpec{"config", "yaml", "the gateway daemon (live keys: Config, no restart; site keys: restart)", true}, true
+	case p == "/etc/nftables.d/easyagw.nft":
+		return fileSpec{"firewall", "plaintext", "easyagw-fw.service (settings apply)", false}, true
+	case p == "/etc/systemd/system/easyagw-fw.service":
+		return fileSpec{"unit", "ini", "systemd (daemon-reload)", false}, true
 	case p == "/etc/systemd/system/easyagw.service":
 		return fileSpec{"unit", "ini", "systemd (daemon-reload)", false}, true
 	case p == "/etc/modules-load.d/easyagw.conf":

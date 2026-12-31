@@ -124,7 +124,12 @@ func (d *fakeDaemon) handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/status", func(w http.ResponseWriter, r *http.Request) {
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		jw(w, 200, map[string]any{"role": d.role, "build": map[string]any{"version": "v1"}})
+		jw(w, 200, map[string]any{"role": d.role, "build": map[string]any{"version": "v1"},
+			"sessions": map[string]any{"total": 3, "active_by_access_mode": map[string]any{"auth_only": 2, "tunnel": 1}},
+			"tunnels":  map[string]any{"enabled": true, "count": 1}})
+	})
+	mux.HandleFunc("GET /api/v1/tunnels", func(w http.ResponseWriter, r *http.Request) {
+		jw(w, 200, map[string]any{"enabled": true, "count": 1, "tunnels": []any{map[string]any{"ap_address": "192.0.2.10", "interface": "agwgre0", "sessions": 1}}})
 	})
 	mux.HandleFunc("GET /api/v1/ha", func(w http.ResponseWriter, r *http.Request) {
 		d.mu.Lock()

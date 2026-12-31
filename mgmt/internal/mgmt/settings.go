@@ -53,16 +53,35 @@ var Fields = []Field{
 	{Key: "DEFAULT_APN", Group: "service", Kind: "apn", Label: "Default APN", Help: "The APN a Wi-Fi session gets when no SSID policy names one.", Default: "wifi"},
 	{Key: "S2A_SOURCE", Group: "service", Kind: "enum", Enum: []string{"node", "service"}, Label: "S2a Source Address", Help: "node: S2a GTP-C and GTP-U leave from the node loopback, so each node of a pair is its own GTP peer of the SMF. service: from the gateway service address.", Default: "node"},
 	{Key: "STA_IDENTITY", Group: "service", Kind: "enum", Enum: []string{"node", "shared"}, Label: "STa Identity", Help: "node: each node its own Diameter Origin-Host. shared: one Origin-Host for the pair.", Default: "node"},
-	{Key: "ACCESS_IF", Group: "access", Kind: "iface", Label: "Access Interface", Help: "The NIC on the access points' VLAN.", Required: true, PerNode: true, Network: true},
+	{Key: "ACCESS_MODE", Group: "access", Kind: "enum", Enum: []string{"auth_only", "tunnel", "vlan"}, Label: "Access Mode", Help: "auth_only: the AP keeps its own network and sends RADIUS or RadSec only (no VLAN, no access NIC). tunnel: SoftGRE/EoGRE to the tunnel address. vlan: an 802.1Q VLAN on the access NIC. An SSID or AP group of the live config can use another mode.", Default: "auth_only", Network: true},
+	{Key: "DHCP_INTERFACE_MTU", Group: "access", Kind: "int", Label: "DHCP Interface MTU", Help: "DHCP option 26 for the phones, 576 to 9000. Empty: not sent."},
+	{Key: "AUTH_ONLY_SESSION_TIMEOUT", Group: "access", Kind: "int", Label: "Auth-Only Session Timeout (Seconds)", Help: "An auth_only session with no accounting for this long is ended. Empty: the RADIUS Session-Timeout plus 300."},
+	{Key: "ACCESS_IF", Group: "access", Kind: "iface", Label: "Access Interface", Help: "vlan: the NIC on the access points' VLAN. tunnel: the bridge's name (default br-agw). auth_only: leave empty, the gateway has no access NIC.", PerNode: true, Network: true},
 	{Key: "ACCESS_VLAN", Group: "access", Kind: "int", Label: "Access VLAN", Help: "A VLAN sub-interface of the access NIC is used when set; it is also the RADIUS VLAN returned to the access point. Empty: the NIC untagged.", Network: true},
-	{Key: "ACCESS_GATEWAY_IP", Group: "access", Kind: "ipv4", Label: "Virtual Gateway", Help: "The gateway address the phones get from DHCP; the active node answers for it.", Required: true},
-	{Key: "ACCESS_NETMASK", Group: "access", Kind: "ipv4", Label: "Access Netmask", Required: true},
-	{Key: "ACCESS_DNS", Group: "access", Kind: "ipv4list", Label: "DNS Servers", Help: "Handed out by DHCP. Space separated.", Required: true},
+	{Key: "ACCESS_GATEWAY_IP", Group: "access", Kind: "ipv4", Label: "Virtual Gateway", Help: "The gateway address the phones get from DHCP; the active node answers for it. Required when the site has an access side (vlan, tunnel or an access NIC)."},
+	{Key: "ACCESS_NETMASK", Group: "access", Kind: "ipv4", Label: "Access Netmask"},
+	{Key: "ACCESS_DNS", Group: "access", Kind: "ipv4list", Label: "DNS Servers", Help: "Handed out by DHCP. Space separated."},
 	{Key: "DHCP_LEASE_SEC", Group: "access", Kind: "int", Label: "DHCP Lease (Seconds)", Default: "600"},
 	{Key: "WIFI_POOL", Group: "access", Kind: "cidrlist", Label: "Wi-Fi UE Pool", Help: "The pool the PGW assigns from (one network). The virtual gateway is inside it. It is never imported from OSPF here.", Network: true},
 	{Key: "RADIUS_SECRET", Group: "access", Kind: "secret", Label: "RADIUS Shared Secret", Help: "For access points without a secret of their own (8 to 128 characters). Per-AP secrets are a live setting of the gateway (Config).", Required: true, Secret: true},
 	{Key: "AP_SUBNETS", Group: "access", Kind: "cidrlist", Label: "Access Point Networks", Help: "The networks the access points send RADIUS from. Space separated.", Required: true},
 	{Key: "GTP_TABLE", Group: "access", Kind: "int", Label: "GTP Routing Table", Help: "The table the daemon fills with the default route into gtp0 for the UE addresses.", Default: "210"},
+	{Key: "RADSEC_ENABLED", Group: "radsec", Kind: "enum", Enum: []string{"no", "yes"}, Label: "RadSec", Help: "RADIUS over TLS on TCP 2083 (RFC 6614). Needs the certificates in place: POST /api/v1/radsec/stage and /activate.", Default: "no", Network: true},
+	{Key: "RADSEC_LISTEN", Group: "radsec", Kind: "hostport", Label: "RadSec Listen Address", Help: "IPv4:port the RadSec listener binds.", Default: "0.0.0.0:2083", Network: true},
+	{Key: "RADSEC_CERT", Group: "radsec", Kind: "radsecpath", Label: "RadSec Server Certificate File", Help: "A file directly under /etc/easyagw/radsec/ (the certificate API writes it).", Default: "/etc/easyagw/radsec/server.pem"},
+	{Key: "RADSEC_KEY", Group: "radsec", Kind: "radsecpath", Label: "RadSec Server Key File", Help: "A file directly under /etc/easyagw/radsec/.", Default: "/etc/easyagw/radsec/server.key"},
+	{Key: "RADSEC_CLIENT_CA", Group: "radsec", Kind: "radsecpath", Label: "RadSec Client CA File", Help: "The CA that signed the APs' (or the controller's) certificates. A file directly under /etc/easyagw/radsec/.", Default: "/etc/easyagw/radsec/ap-ca.pem"},
+	{Key: "RADSEC_REQUIRE_CLIENT_CERT", Group: "radsec", Kind: "enum", Enum: []string{"yes", "no"}, Label: "Require Client Certificate", Help: "no accepts any TLS client (a lab only).", Default: "yes"},
+	{Key: "TUNNEL_ENABLED", Group: "tunnel", Kind: "enum", Enum: []string{"yes", "no"}, Label: "Tunnel Terminator", Help: "Empty: on when the access mode is tunnel. yes also accepts tunnels while the default mode is another one (an SSID or AP group uses tunnel).", Network: true},
+	{Key: "TUNNEL_LOCAL_IP", Group: "tunnel", Kind: "ipv4", Label: "Tunnel Endpoint Address", Help: "The /32 the APs send GRE to (it answers ping), announced by OSPF. Empty: the gateway service address. On a pair node it must be that address.", Network: true},
+	{Key: "TUNNEL_ALLOWED_SOURCES", Group: "tunnel", Kind: "cidrlist", Label: "Tunnel Allowed Sources", Help: "The outer source networks a tunnel may be learned from. Required when the tunnel terminator is on. GRE has no authentication: keep it tight.", Network: true},
+	{Key: "TUNNEL_IDLE_TIMEOUT", Group: "tunnel", Kind: "int", Label: "Tunnel Idle Timeout (Seconds)", Help: "A tunnel with no traffic this long is removed. 0 never.", Default: "300"},
+	{Key: "TUNNEL_INNER_VLAN", Group: "tunnel", Kind: "int", Label: "Inner VLAN", Help: "Accept only this 802.1Q tag inside the tunnel and strip it. 0: untagged.", Default: "0"},
+	{Key: "TUNNEL_GRE_KEY", Group: "tunnel", Kind: "int", Label: "GRE Key", Help: "Every tunnel must carry this key. 0: keyless.", Default: "0"},
+	{Key: "TUNNEL_MTU", Group: "tunnel", Kind: "int", Label: "Tunnel MTU", Help: "576 to 9000; 1462 fits a 1500 byte outer path.", Default: "1462"},
+	{Key: "TUNNEL_MANAGE_BRIDGE", Group: "tunnel", Kind: "enum", Enum: []string{"yes", "no"}, Label: "Daemon Makes The Bridge", Help: "yes: the daemon makes the access bridge and the kit makes no access interface. no: the kit makes it with networkd. One owner.", Default: "yes", Network: true},
+	{Key: "TUNNEL_PORT_ISOLATION", Group: "tunnel", Kind: "enum", Enum: []string{"yes", "no"}, Label: "Port Isolation", Help: "Phones on different APs cannot reach each other through the bridge.", Default: "yes"},
+	{Key: "TUNNEL_REFLECT_KEEPALIVE", Group: "tunnel", Kind: "enum", Enum: []string{"yes", "no"}, Label: "Reflect GRE Keepalives", Help: "Answer Cisco style GRE-in-GRE keepalives.", Default: "yes"},
 	{Key: "NODE_NAME", Group: "network", Kind: "text", Label: "Host Name", Help: "Also the FRR host name and the Diameter node name.", PerNode: true, Network: true},
 	{Key: "TRANSIT_IF", Group: "network", Kind: "iface", Label: "Transit Interface", Help: "The second NIC; the management NIC stays with your netplan.", Required: true, PerNode: true, Network: true},
 	{Key: "TRANSIT_IP", Group: "network", Kind: "ipv4", Label: "Transit Address", Required: true, PerNode: true, Network: true},
@@ -80,6 +99,7 @@ var Fields = []Field{
 	{Key: "OSPF_BFD", Group: "network", Kind: "enum", Enum: []string{"yes", "no"}, Label: "OSPF BFD", Help: "BFD on the transit link. The upstream router must run BFD for OSPF on that link too.", Default: "no", Network: true},
 	{Key: "OSPF_BFD_INTERVAL", Group: "network", Kind: "int", Label: "BFD Interval", Help: "Milliseconds, 10 to 60000. Empty: 1000.", Network: true},
 	{Key: "OSPF_BFD_MULTIPLIER", Group: "network", Kind: "int", Label: "BFD Multiplier", Help: "2 to 255. Empty: 3.", Network: true},
+	{Key: "FIREWALL", Group: "network", Kind: "enum", Enum: []string{"yes", "no"}, Label: "Firewall", Help: "nftables table easyagw_fw (policy accept): RADIUS and RadSec from the AP networks only, GRE and ping to the tunnel address from the allowed sources only, CoA/DM 3799 out.", Default: "yes", Network: true},
 	{Key: "MGMT_IP", Group: "pair", Kind: "ipv4", Label: "Management Address", Help: "Where the management API listens (port 8443).", PerNode: true},
 	{Key: "NODE_ID", Group: "pair", Kind: "enum", Enum: []string{"a", "b"}, Label: "Node Letter", Help: "Set on a pair node only.", PerNode: true},
 	{Key: "PEER_NODE_NAME", Group: "pair", Kind: "text", Label: "Peer Host Name", PerNode: true},
@@ -140,6 +160,8 @@ var (
 	reAPN    = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,61}[A-Za-z0-9])?$`)
 	reSecret = regexp.MustCompile(`^[A-Za-z0-9._+/=@%^~:,-]{8,128}$`)
 	reOSPFKy = regexp.MustCompile(`^[A-Za-z0-9._+/=@%^~:,-]{1,16}$`)
+	// reRadsecPath: the directory the certificate API writes to; the same rule as deploy/lib.sh radsec_path.
+	reRadsecPath = regexp.MustCompile(`^/etc/easyagw/radsec/[A-Za-z0-9._-]+$`)
 )
 
 func cidrOK(c string) bool {
@@ -205,9 +227,29 @@ func validateValue(f Field, v string) error {
 			lo, hi = 10, 60000
 		case "OSPF_BFD_MULTIPLIER":
 			lo, hi = 2, 255
+		case "DHCP_INTERFACE_MTU", "TUNNEL_MTU":
+			lo, hi = 576, 9000
+		case "AUTH_ONLY_SESSION_TIMEOUT":
+			hi = 999999
+		case "TUNNEL_IDLE_TIMEOUT":
+			hi = 86400
+		case "TUNNEL_INNER_VLAN":
+			hi = 4094
+		case "TUNNEL_GRE_KEY":
+			hi = 4294967295
 		}
 		if n < lo || n > hi {
 			return fmt.Errorf("must be %d to %d", lo, hi)
+		}
+	case "hostport":
+		h, p, ok := strings.Cut(v, ":")
+		n, err := strconv.Atoi(p)
+		if !ok || !ipOK(h) || err != nil || n < 1 || n > 65535 {
+			return errors.New("must be IPv4:port")
+		}
+	case "radsecpath":
+		if !reRadsecPath.MatchString(v) {
+			return errors.New("must be a file directly under /etc/easyagw/radsec/")
 		}
 	case "ospfkey":
 		if !reOSPFKy.MatchString(v) {
@@ -279,6 +321,14 @@ func prefixOf(mask string) (int, bool) {
 	return n, true
 }
 
+// accessPlan derives what deploy/lib.sh check_site derives: whether the tunnel terminator is on, and whether the site has an
+// access side (DHCP and ARP on an access interface: vlan, tunnel, or an NIC given). v has the defaults filled in.
+func accessPlan(v map[string]string) (tunnelOn, accessSide bool) {
+	tunnelOn = v["ACCESS_MODE"] == "tunnel" || v["TUNNEL_ENABLED"] == "yes"
+	accessSide = v["ACCESS_MODE"] != "auth_only" || tunnelOn || v["ACCESS_IF"] != ""
+	return tunnelOn, accessSide
+}
+
 // validateSite checks the whole file: every value, the required keys, and the keys that depend on each other. The same
 // rules as deploy/lib.sh check_site and network.sh.
 func validateSite(raw map[string]string) []string {
@@ -305,20 +355,53 @@ func validateSite(raw map[string]string) []string {
 	if (v["S2A_SOURCE"] == "node" || v["STA_IDENTITY"] == "node" || v["NODE_ID"] != "") && v["NODE_LOOPBACK"] == "" {
 		add("NODE_LOOPBACK is required: the node's own S2a GTP peer and Diameter identity (and a pair node's address)")
 	}
-	if p, ok := prefixOf(v["ACCESS_NETMASK"]); !ok || p < 8 || p > 30 {
-		add("ACCESS_NETMASK must be a contiguous /8 to /30 netmask")
+	tunnelOn, accessSide := accessPlan(v)
+	if v["ACCESS_MODE"] == "tunnel" && v["TUNNEL_ENABLED"] == "no" {
+		add("ACCESS_MODE=tunnel needs the tunnel terminator: TUNNEL_ENABLED must not be no")
 	}
-	if v["WIFI_POOL"] != "" {
-		if pool, err := netip.ParsePrefix(v["WIFI_POOL"]); err == nil {
-			if gw, err := netip.ParseAddr(v["ACCESS_GATEWAY_IP"]); err == nil && !pool.Contains(gw) {
-				add("ACCESS_GATEWAY_IP %s is not inside WIFI_POOL %s", gw, pool)
+	if tunnelOn {
+		if v["ACCESS_VLAN"] != "" {
+			add("ACCESS_VLAN cannot be used with the tunnel terminator: the access interface is a bridge of GRE ports (TUNNEL_INNER_VLAN is the tag inside the tunnel)")
+		}
+		local := orStr(v["TUNNEL_LOCAL_IP"], v["TWAG_IP"])
+		if local == v["NODE_LOOPBACK"] {
+			add("TUNNEL_LOCAL_IP and NODE_LOOPBACK must be two addresses")
+		}
+		if v["NODE_ID"] != "" && local != v["TWAG_IP"] {
+			add("on a pair node TUNNEL_LOCAL_IP must be TWAG_IP (the floating address the HA controller moves): leave it empty")
+		}
+		if v["TUNNEL_ALLOWED_SOURCES"] == "" {
+			add("TUNNEL_ALLOWED_SOURCES is required when the tunnel terminator is on (an empty list would let any host open a tunnel)")
+		}
+	}
+	if v["ACCESS_MODE"] == "vlan" && v["ACCESS_IF"] == "" {
+		add("ACCESS_IF is required when ACCESS_MODE is vlan")
+	}
+	if accessSide {
+		for _, k := range []string{"ACCESS_GATEWAY_IP", "ACCESS_NETMASK", "ACCESS_DNS"} {
+			if v[k] == "" {
+				add("%s is required when the site has an access side (vlan, tunnel or an access NIC)", k)
 			}
 		}
+		if v["ACCESS_NETMASK"] != "" {
+			if p, ok := prefixOf(v["ACCESS_NETMASK"]); !ok || p < 8 || p > 30 {
+				add("ACCESS_NETMASK must be a contiguous /8 to /30 netmask")
+			}
+		}
+		if v["WIFI_POOL"] != "" {
+			if pool, err := netip.ParsePrefix(v["WIFI_POOL"]); err == nil {
+				if gw, err := netip.ParseAddr(v["ACCESS_GATEWAY_IP"]); err == nil && !pool.Contains(gw) {
+					add("ACCESS_GATEWAY_IP %s is not inside WIFI_POOL %s", gw, pool)
+				}
+			}
+		}
+	} else if v["ACCESS_VLAN"] != "" {
+		add("ACCESS_VLAN needs ACCESS_IF (the NIC the VLAN sits on)")
 	}
 	if v["GTP_TABLE"] == v["TRANSIT_TABLE"] {
 		add("GTP_TABLE and TRANSIT_TABLE must differ")
 	}
-	if v["TRANSIT_IF"] == v["ACCESS_IF"] {
+	if accessSide && !tunnelOn && v["TRANSIT_IF"] == v["ACCESS_IF"] {
 		add("TRANSIT_IF and ACCESS_IF must be two NICs")
 	}
 	if v["OSPF_HELLO"] != "" || v["OSPF_DEAD"] != "" {
@@ -331,6 +414,23 @@ func validateSite(raw map[string]string) []string {
 		}
 		if d <= h {
 			add("OSPF_DEAD (%d) must be longer than OSPF_HELLO (%d)", d, h)
+		}
+	}
+	return errs
+}
+
+// radsecFilesMissing: RadSec on needs its certificate files in place when the settings are applied (the daemon fails to start
+// without them). install.sh makes a self-signed server certificate by itself; the client CA cannot be made up, so it is
+// checked here: stage it first (POST /api/v1/radsec/stage, then /activate).
+func (s *Server) radsecFilesMissing(raw map[string]string) []string {
+	v := withDefaults(raw)
+	if v["RADSEC_ENABLED"] != "yes" {
+		return nil
+	}
+	var errs []string
+	if v["RADSEC_REQUIRE_CLIENT_CERT"] != "no" {
+		if _, err := os.Stat(s.cfg.root(v["RADSEC_CLIENT_CA"])); err != nil {
+			errs = append(errs, "RADSEC_ENABLED=yes needs the client CA in "+v["RADSEC_CLIENT_CA"]+": POST /api/v1/radsec/stage (client_ca), then /api/v1/radsec/activate, or set RADSEC_REQUIRE_CLIENT_CERT=no (lab only)")
 		}
 	}
 	return errs
@@ -374,7 +474,7 @@ func (s *Server) handEdits(cur map[string]string) []string {
 // renderedConflicts lists the kept new versions the kit wrote next to hand-edited files (<file>.new).
 func (s *Server) renderedConflicts() []string {
 	var out []string
-	for _, root := range []string{"/etc/easyagw", "/etc/easyagw-kit", "/etc/systemd/system", "/etc/sysctl.d", "/etc/frr", "/etc/systemd/network"} {
+	for _, root := range []string{"/etc/easyagw", "/etc/easyagw-kit", "/etc/systemd/system", "/etc/sysctl.d", "/etc/frr", "/etc/systemd/network", "/etc/nftables.d"} {
 		_ = filepath.WalkDir(s.cfg.root(root), func(p string, d os.DirEntry, err error) error {
 			if err != nil {
 				return nil
@@ -617,6 +717,10 @@ func (s *Server) applySettings(w http.ResponseWriter, r *http.Request, _ *Owner)
 	}
 	if errs := validateSite(cur); len(errs) > 0 {
 		s.problem(w, 422, "settings.invalid", strings.Join(errs, "; "))
+		return
+	}
+	if errs := s.radsecFilesMissing(cur); len(errs) > 0 {
+		s.problem(w, 422, "settings.radsec_files", strings.Join(errs, "; "))
 		return
 	}
 	appliedRaw, netChanged := s.applyPlan(cur)

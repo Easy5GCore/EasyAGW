@@ -91,7 +91,9 @@ Run one node active and one standby. The role comes from a role file (`active` o
 
 One Ubuntu 26.04 VM is installed and then managed entirely by API; nothing needs an interactive shell. The kit lives in [deploy/](deploy/) and is the same one the management API runs for settings, upgrades and rollbacks.
 
-The VM needs three NICs: a management NIC (your own netplan, address `MGMT_IP`), a transit NIC (`TRANSIT_IF`, configured by the kit) and an access NIC (`ACCESS_IF`) on the access point VLAN, which keeps no address. The guest agent (`qemu-guest-agent`) is the only way in before the API exists.
+The VM needs two NICs by default: a management NIC (your own netplan, address `MGMT_IP`) and a transit NIC (`TRANSIT_IF`, configured by the kit). `ACCESS_MODE=auth_only` (the default) needs no access NIC and no VLAN: the access points reach the gateway's service address over any routed path. Only `ACCESS_MODE=vlan` needs a third NIC (`ACCESS_IF`) on the access point VLAN, which keeps no address; `ACCESS_MODE=tunnel` needs none either, because the access interface is a bridge the gateway makes for the GRE tunnels. The guest agent (`qemu-guest-agent`) is the only way in before the API exists.
+
+Upgrading a site that ran the VLAN mode before the modes existed: add `ACCESS_MODE=vlan` to its site file (the default is now `auth_only`).
 
 1. Write the site file from [deploy/site.env.example](deploy/site.env.example) (see the site keys below) to `/etc/easyagw-kit/site.env` on the VM (guest agent file write, mode 0600).
 2. Fetch the kit pinned to a tag and its full commit, then install (guest agent exec, as root):
@@ -118,8 +120,14 @@ Settings are changed with `PUT /api/v1/settings` and `POST /api/v1/settings/appl
 | `PGW_GTPC_IP`, `PGW_GTPU_IP` | the core's SMF/PGW (S2a) |
 | `MCC`, `MNC` | home PLMN; the MNC length is explicit (`01` is two digits) |
 | `DEFAULT_APN`, `S2A_SOURCE`, `STA_IDENTITY` | default APN, GTP source (`node` or `service`), Diameter identity (`node` or `shared`) |
-| `ACCESS_IF`, `ACCESS_VLAN` | the access point NIC and optional VLAN (a sub-interface is made) |
-| `ACCESS_GATEWAY_IP`, `ACCESS_NETMASK`, `ACCESS_DNS`, `DHCP_LEASE_SEC` | the virtual gateway and DHCP the phones get |
+| `ACCESS_MODE` | `auth_only` (default), `tunnel` or `vlan`: `access.default_mode`; an SSID or AP group of the live config can use another mode |
+| `ACCESS_IF`, `ACCESS_VLAN` | vlan: the access point NIC and optional VLAN (a sub-interface is made). tunnel: `ACCESS_IF` is the bridge's name (default `br-agw`), no VLAN. auth_only: leave both out, there is no access interface |
+| `ACCESS_GATEWAY_IP`, `ACCESS_NETMASK`, `ACCESS_DNS`, `DHCP_LEASE_SEC` | the virtual gateway and DHCP the phones get; required when the site has an access side (vlan, tunnel or an NIC given) |
+| `DHCP_INTERFACE_MTU`, `AUTH_ONLY_SESSION_TIMEOUT` | DHCP option 26 for the phones (576 to 9000); the seconds without accounting after which an auth_only session ends |
+| `RADSEC_ENABLED`, `RADSEC_LISTEN`, `RADSEC_CERT`, `RADSEC_KEY`, `RADSEC_CLIENT_CA`, `RADSEC_REQUIRE_CLIENT_CERT` | RadSec (RADIUS over TLS, TCP 2083): on or off, the listener, the three files (always directly under `/etc/easyagw/radsec/`), and whether an AP client certificate is required |
+| `TUNNEL_ENABLED`, `TUNNEL_LOCAL_IP`, `TUNNEL_ALLOWED_SOURCES` | the SoftGRE / EoGRE terminator (on by itself when `ACCESS_MODE=tunnel`), its endpoint /32 (default `TWAG_IP`) and the outer source networks a tunnel may be learned from (required) |
+| `TUNNEL_IDLE_TIMEOUT`, `TUNNEL_INNER_VLAN`, `TUNNEL_GRE_KEY`, `TUNNEL_MTU`, `TUNNEL_MANAGE_BRIDGE`, `TUNNEL_PORT_ISOLATION`, `TUNNEL_REFLECT_KEEPALIVE` | the daemon's `tunnel.*` keys (defaults 300, 0, 0, 1462, yes, yes, yes) |
+| `FIREWALL` | `yes` (default): the nftables table `easyagw_fw`, see Firewall |
 | `WIFI_POOL` | the UE pool the PGW assigns from (never imported from OSPF) |
 | `RADIUS_SECRET`, `AP_SUBNETS` | the shared RADIUS secret and the networks the APs send from |
 | `GTP_TABLE`, `TRANSIT_TABLE` | policy routing tables (UE traffic via `gtp0`, service traffic via the transit gateway) |
@@ -130,7 +138,35 @@ Settings are changed with `PUT /api/v1/settings` and `POST /api/v1/settings/appl
 | `MGMT_IP` | the address the management API listens on (HTTPS 8443) |
 | `NODE_ID`, `PEER_NODE_NAME`, `PEER_MGMT_IP`, `PEER_TRANSIT_IP`, `PEER_LOOPBACK` | pair mode (set on a pair node only) |
 
-The daemon's own live keys (log level, per-AP RADIUS clients, the SSID table, DHCP option 120) belong to the daemon's config API; a re-render of its config file keeps them.
+The daemon's own live keys (log level, per-AP RADIUS clients, the SSID table including each SSID's and AP group's `access_mode`, DHCP option 120) belong to the daemon's config API; a re-render of its config file keeps them. `access.default_mode`, `tunnel.allowed_source_subnets` and `tunnel.idle_timeout_seconds` are live in the daemon but have site keys here (`ACCESS_MODE`, `TUNNEL_ALLOWED_SOURCES`, `TUNNEL_IDLE_TIMEOUT`), so the site file wins and a change is applied by a daemon restart.
+
+An auth_only site with no access NIC renders `access.dhcp`, the ARP proxy and forwarding switched off, with placeholder addressing the daemon needs only to validate. The exact site file for it is `deploy/site.env.example` as shipped.
+
+### Tunnel mode: who makes the bridge
+
+The bridge `ACCESS_IF` has exactly one owner. With `TUNNEL_MANAGE_BRIDGE=yes` (the default) the daemon creates it, gives it a fixed MAC and no address, and network.sh renders no access interface at all. With `no`, network.sh makes the bridge with networkd (no address, reverse-path filter off) and the daemon only adds the GRE ports to it. The tunnel endpoint is `TWAG_IP` by default, so on a pair the HA controller moves it with the service address; a second /32 (`TUNNEL_LOCAL_IP`) goes on the `twag0` dummy, is announced by OSPF like `TWAG_IP`, and is for a single node only. The kernel modules `ip_gre` and `bridge` are loaded at boot and by the unit.
+
+### RadSec certificates
+
+`RADSEC_ENABLED=yes` needs the server certificate and key and, unless `RADSEC_REQUIRE_CLIENT_CERT=no`, the CA that signed the access points' (or controller's) certificates, in `/etc/easyagw/radsec/`. install.sh makes a self-signed server certificate when none exists; the client CA cannot be made up, so `POST /settings/apply` is refused until it is in place. The management API manages the files like its own TLS certificate: stage, look at the fingerprint and expiry, activate.
+
+| Call | Does |
+| --- | --- |
+| `GET /radsec` | the certificates in use (subject, SANs, expiry, days left, SHA-256 fingerprint), the staged ones, the file paths, whether RadSec is on |
+| `POST /radsec/stage` | `{"server": {"source": "issue", "ips": [...], "dns_names": [...]}, "client_ca": "<PEM bundle>"}`: `issue` makes a self-signed server certificate with a new key (default names: `TWAG_IP` and the host name), `upload` takes `certificate` and `key`; `client_ca` uploads the CA bundle. One or both; the live files do not change |
+| `DELETE /radsec/stage` | throw the staged files away |
+| `POST /radsec/activate` | `{"server_fingerprint": "<the staged one>"}` (required when a server certificate is staged): writes the files (key 0640 root:easyagw, `.prev` copies kept) and restarts the daemon, which reads the certificates only at start, when RadSec is on (a job id is returned); `"no_restart": true` leaves it running |
+
+### Firewall
+
+With `FIREWALL=yes` network.sh renders `/etc/nftables.d/easyagw.nft` and the unit `easyagw-fw.service`: one table, `easyagw_fw`, with the policy `accept` so that SSH, the management API, OSPF and BFD are never closed. It opens these flows and drops the same flows from everywhere else, and nothing more:
+
+- RADIUS UDP 1812 and 1813 from `AP_SUBNETS`;
+- RadSec TCP (the `RADSEC_LISTEN` port, 2083) from `AP_SUBNETS`, when RadSec is on;
+- GRE (IP protocol 47) and ICMP echo to the tunnel endpoint from `TUNNEL_ALLOWED_SOURCES`, when the tunnel terminator is on;
+- CoA / Disconnect UDP 3799 outbound to the access points.
+
+A host that runs a default-drop firewall of its own needs exactly these four rules; set `FIREWALL=no` and add them there.
 
 ### Network layout
 
@@ -146,7 +182,7 @@ A file the kit wrote and you edited by hand is kept: a re-render writes its vers
 | --- | --- |
 | `POST /owner/claim/hello`, `POST /owner/claim` | claim the node with the one-use code |
 | `GET /owner`, `PUT /owner`, `POST /owner/rotate`, `POST /owner/release`, `GET /owner/nodes`, `POST /owner/pins/ack` | the owner record, token rotation, release, certificate pins |
-| `GET /status`, `GET /version` | the node, kit revision, units, HA role, the daemon's status |
+| `GET /status`, `GET /version` | the node, kit revision, units, HA role, the daemon's status; `access` has the default mode, whether RadSec is on, `active_by_access_mode` and `tunnels` `{enabled, count}` |
 | `GET /jobs`, `GET /jobs/{id}` | long operations run as serialised jobs |
 | `GET /settings`, `PUT /settings` | the site keys with validation, hash and hand-edit detection |
 | `POST /settings/apply`, `/settings/confirm`, `/settings/revert` | render and apply, with a confirm window for network changes |
@@ -158,7 +194,8 @@ A file the kit wrote and you edited by hand is kept: a re-render writes its vers
 | `GET /upgrade`, `POST /upgrade`, `POST /upgrade/rollback` | upgrade to a ref pinned by `expected_commit`; roll back to the kept previous build |
 | `GET /tls`, `POST /tls/stage`, `DELETE /tls/stage`, `POST /tls/activate` | rotate the API's certificate with an acknowledged pin |
 | `GET /metrics`, `GET /metrics/node` | the daemon's and the host's Prometheus metrics |
-| `GET /twag/status`, `/twag/sessions`, `/twag/aps`, `/twag/events` | the daemon's views |
+| `GET /twag/status`, `/twag/sessions`, `/twag/tunnels`, `/twag/aps`, `/twag/events` | the daemon's views; `/twag/sessions` takes `imsi`, `state`, `ssid` and `access_mode` (`auth_only`, `tunnel`, `vlan`) and each session carries `access_mode`, `msk_sent`, `accounting_active`, `last_accounting`; `/twag/tunnels` is `{enabled, count, tunnels[]}` with the counters and the sessions per tunnel |
+| `GET /radsec`, `POST /radsec/stage`, `DELETE /radsec/stage`, `POST /radsec/activate` | the RadSec server certificate, key and client CA (see RadSec certificates) |
 | `POST /twag/sessions/{imsi}/release`, `POST /twag/sessions/{mac}/disconnect`, `POST /twag/restart` | session control, daemon restart |
 | `GET /twag/config`, `POST /twag/config/validate`, `POST /twag/config/review`, `PUT /twag/config` | the daemon's config; a change needs the `plan_id` of its review |
 | `GET /ha`, `GET /ha/health`, `POST /ha/role` | HA state, health for the controller, role |

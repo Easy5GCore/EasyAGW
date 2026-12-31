@@ -110,6 +110,12 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("DELETE /api/v1/tls/stage", own(s.tlsStageDelete))
 	m.HandleFunc("POST /api/v1/tls/activate", own(s.tlsActivate))
 
+	// RadSec certificates (RADIUS over TLS)
+	m.HandleFunc("GET /api/v1/radsec", own(s.radsecGet))
+	m.HandleFunc("POST /api/v1/radsec/stage", own(s.radsecStage))
+	m.HandleFunc("DELETE /api/v1/radsec/stage", own(s.radsecDiscard))
+	m.HandleFunc("POST /api/v1/radsec/activate", own(s.radsecActivate))
+
 	// metrics
 	m.HandleFunc("GET /api/v1/metrics", own(s.daemonMetrics))
 	m.HandleFunc("GET /api/v1/metrics/node", own(s.nodeMetrics))
@@ -117,6 +123,7 @@ func (s *Server) Handler() http.Handler {
 	// the daemon (the gateway): its admin API through this one
 	m.HandleFunc("GET /api/v1/twag/status", own(s.twagStatus))
 	m.HandleFunc("GET /api/v1/twag/sessions", own(s.twagSessions))
+	m.HandleFunc("GET /api/v1/twag/tunnels", own(s.twagTunnels))
 	m.HandleFunc("GET /api/v1/twag/aps", own(s.twagAPs))
 	m.HandleFunc("GET /api/v1/twag/events", own(s.twagEvents))
 	m.HandleFunc("POST /api/v1/twag/sessions/{key}/release", own(s.twagRelease))

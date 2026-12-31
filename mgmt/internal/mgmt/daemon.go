@@ -143,7 +143,9 @@ var (
 	reDigits = regexp.MustCompile(`^[0-9]{1,16}$`)
 	reTok    = regexp.MustCompile(`^[A-Za-z0-9 ._:*-]{1,64}$`)
 	reImsi   = regexp.MustCompile(`^[0-9]{5,16}$`)
-	reMAC    = regexp.MustCompile(`^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$`)
+	// reAccessMode: the filter of GET /sessions (the daemon's access modes).
+	reAccessMode = regexp.MustCompile(`^(auth_only|tunnel|vlan)$`)
+	reMAC        = regexp.MustCompile(`^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$`)
 )
 
 func (s *Server) twagStatus(w http.ResponseWriter, r *http.Request, _ *Owner) {
@@ -151,12 +153,17 @@ func (s *Server) twagStatus(w http.ResponseWriter, r *http.Request, _ *Owner) {
 }
 
 func (s *Server) twagSessions(w http.ResponseWriter, r *http.Request, _ *Owner) {
-	q, err := query(r, map[string]*regexp.Regexp{"imsi": reDigits, "state": reTok, "ssid": regexp.MustCompile(`^.{1,64}$`)})
+	q, err := query(r, map[string]*regexp.Regexp{"imsi": reDigits, "state": reTok, "ssid": regexp.MustCompile(`^.{1,64}$`), "access_mode": reAccessMode})
 	if err != nil {
 		s.problem(w, 422, "twag.query", err.Error())
 		return
 	}
 	s.forward(w, r, "GET", "/api/v1/sessions"+q, nil)
+}
+
+// twagTunnels is GET /twag/tunnels: the SoftGRE / EoGRE tunnels the daemon learned ({enabled, count, tunnels[]}), as the daemon answers.
+func (s *Server) twagTunnels(w http.ResponseWriter, r *http.Request, _ *Owner) {
+	s.forward(w, r, "GET", "/api/v1/tunnels", nil)
 }
 
 func (s *Server) twagAPs(w http.ResponseWriter, r *http.Request, _ *Owner) {

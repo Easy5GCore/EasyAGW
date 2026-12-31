@@ -14,20 +14,23 @@ logging:
   level: info
   file: /var/log/easyagw/easyagw.log
 
+# The access side (DHCP, ARP proxy, forwarding) runs only when the site has an access interface (ACCESS_IF, a tunnel
+# bridge or a VLAN). An auth_only site without one renders placeholders the daemon needs to validate and switches the side off.
 access:
+  default_mode: @ACCESS_MODE@
   interface: @ACCESS_IFNAME@
   gateway_ip: @ACCESS_GATEWAY_IP@
   netmask: @ACCESS_NETMASK@
   dns: [@DNS_LIST@]
   dhcp:
-    enabled: true
-    recover_from_auth_cache: true
+    enabled: @ACCESS_ON@
+@DHCP_MTU@    recover_from_auth_cache: true
     lease_time_seconds: @DHCP_LEASE_SEC@
     renewal_time_seconds: @DHCP_RENEW@
     rebinding_time_seconds: @DHCP_REBIND@
     pcscf_option_120: false
-  arp_proxy: {enabled: true}
-  forwarding: {enabled: true}
+  arp_proxy: {enabled: @ACCESS_ON@}
+  forwarding: {enabled: @ACCESS_ON@}
 
 radius:
   enabled: true
@@ -47,11 +50,18 @@ radius:
     start_without_session_action: recover_if_auth_valid
     start_without_auth_action: disconnect
   dynamic_authorization: {default_port: 3799, prefer_discovered_nas: true}
+  radsec:
+    enabled: @RADSEC_ENABLED_B@
+    listen_addr: @RADSEC_LISTEN@
+    cert_file: @RADSEC_CERT@
+    key_file: @RADSEC_KEY@
+    client_ca_file: @RADSEC_CLIENT_CA@
+    require_client_cert: @RADSEC_REQUIRE_B@
 
 ssids:
   - {ssid: "*", apn: @DEFAULT_APN@, wifi_mode: internet_via_epdg}
 
-aaa:
+@AUTH_ONLY_BLOCK@@TUNNEL_BLOCK@aaa:
   sta:
 @STA_ORIGIN@    origin_realm: @REALM@
     destination_realm: @REALM@

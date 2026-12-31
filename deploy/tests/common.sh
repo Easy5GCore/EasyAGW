@@ -4,8 +4,14 @@ D=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 T=$(mktemp -d)
 trap 'rm -rf -- "$T"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
-# site [LINE|-KEY]...: writes $T/site.env (the example; -KEY removes a key, any other argument is appended and wins)
-site() {
+# The vlan site the older tests are written for: the example (auth_only, no access NIC) plus the VLAN access side.
+VLAN_LINES=(ACCESS_MODE=vlan ACCESS_IF=ens20 ACCESS_VLAN=60 ACCESS_GATEWAY_IP=10.10.60.1 ACCESS_NETMASK=255.255.255.0
+	'ACCESS_DNS="10.10.0.53 10.10.0.54"' WIFI_POOL=10.10.60.0/24)
+# site [LINE|-KEY]...: writes $T/site.env (the vlan site; -KEY removes a key, any other argument is appended and wins)
+site() { site_from "${VLAN_LINES[@]}" "$@"; }
+# bare_site [LINE|-KEY]...: the example as shipped (auth_only, no access NIC)
+bare_site() { site_from "$@"; }
+site_from() {
 	local a
 	cp "$D/site.env.example" "$T/site.env"
 	for a in "$@"; do

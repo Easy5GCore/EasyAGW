@@ -20,6 +20,9 @@
 #   /etc/systemd/network/10-twag0.{netdev,network}      dummy twag0 with TWAG_IP (none with --ha)
 #   /etc/systemd/network/10-dummy-node.{netdev,network} NODE_LOOPBACK, the node's own /32 (when set)
 #   /etc/systemd/network/10-<ACCESS_IF>.<VLAN>.netdev   the VLAN sub-interface (when ACCESS_VLAN is set)
+#   /etc/systemd/network/10-<ACCESS_IF>.netdev          the tunnel bridge, only when the tunnel terminator is on and
+#                                                       TUNNEL_MANAGE_BRIDGE=no (otherwise the daemon makes the bridge: one owner)
+#   (an auth_only site without ACCESS_IF has no access files at all)
 #   /etc/systemd/network/15-<ACCESS_IF>.network         the access NIC: no address, reverse-path filter off, the VLAN
 #   /etc/systemd/network/15-<ACCESS_IF>.<VLAN>.network  the VLAN sub-interface: no address, reverse-path filter off
 #   /etc/systemd/network/20-<TRANSIT_IF>.network        the transit address; TRANSIT_TABLE = default via TRANSIT_GW;
@@ -30,6 +33,10 @@
 #   /etc/sysctl.d/90-easyagw.conf                       ip_forward on; rp_filter off on all (the kernel takes the
 #                                                       larger of all and the interface) and, by networkd, on the access side only
 #   /etc/frr/daemons (ospfd=yes), /etc/frr/frr.conf     OSPF on the transit NIC; twag0 and dummy-node passive
+#   /etc/nftables.d/easyagw.nft, easyagw-fw.service   FIREWALL=yes: nftables table easyagw_fw: RADIUS 1812/1813 and RadSec 2083
+#                                                       from AP_SUBNETS only, GRE and ping to the tunnel address from
+#                                                       TUNNEL_ALLOWED_SOURCES only, CoA/DM 3799 out. Policy accept: it never closes
+#                                                       a port the host needs (SSH, management, OSPF)
 #
 # FRR is restarted, never reloaded, and only when frr.conf or the transit configuration changed. A file you edited
 # by hand is kept and the new version is written next to it as <file>.new.
@@ -65,7 +72,7 @@ check_site
 need_set TRANSIT_IF TRANSIT_IP TRANSIT_GW OSPF_IMPORT_NETS
 need_ipv4 TRANSIT_IP TRANSIT_GW
 [[ $TRANSIT_IF =~ ^[A-Za-z0-9_.-]{1,15}$ ]] || die "TRANSIT_IF is not an interface name: '$TRANSIT_IF'"
-[ "$TRANSIT_IF" != "$ACCESS_IF" ] || die "TRANSIT_IF and ACCESS_IF must be two NICs"
+[ "$ACCESS_SIDE" = no ] || [ "$TUNNEL_ON" = yes ] || [ "$TRANSIT_IF" != "$ACCESS_IF" ] || die "TRANSIT_IF and ACCESS_IF must be two NICs"
 [[ $TRANSIT_PREFIX =~ ^[0-9]{1,2}$ ]] && [ "$TRANSIT_PREFIX" -ge 8 ] && [ "$TRANSIT_PREFIX" -le 30 ] || die "TRANSIT_PREFIX must be 8 to 30: '$TRANSIT_PREFIX'"
 [ -z "$TRANSIT_MTU" ] || { [[ $TRANSIT_MTU =~ ^[0-9]{3,5}$ ]] && [ "$TRANSIT_MTU" -ge 576 ] && [ "$TRANSIT_MTU" -le 9216 ]; } || die "TRANSIT_MTU must be 576 to 9216: '$TRANSIT_MTU'"
 [[ $OSPF_AREA =~ ^[0-9]+(\.[0-9]+){0,3}$ ]] || die "OSPF_AREA must be a number or a dotted area id: '$OSPF_AREA'"
@@ -91,12 +98,25 @@ done
 if [ "$HA" = 1 ]; then need_set NODE_LOOPBACK; fi
 TRANSIT_NET=$(netof "$TRANSIT_IP" "$TRANSIT_PREFIX")
 T=$TRANSIT_IF
-A=$ACCESS_IF
-[ -z "$ACCESS_VLAN" ] || A=$ACCESS_IF.$ACCESS_VLAN
+# the access interface: a NIC (vlan, or auth_only with a NIC given), the tunnel bridge, or none (auth_only without ACCESS_IF)
+A='' ACCESS_PHYS=no BRIDGE_NET=no
+if [ "$ACCESS_SIDE" = yes ]; then
+	A=$ACCESS_IF
+	if [ "$TUNNEL_ON" = yes ]; then
+		# the daemon makes the bridge (TUNNEL_MANAGE_BRIDGE=yes, default); with no, networkd makes it and the daemon only uses it
+		[ "$TUNNEL_MANAGE_BRIDGE" = yes ] || BRIDGE_NET=yes
+	else
+		ACCESS_PHYS=yes
+		[ -z "$ACCESS_VLAN" ] || A=$ACCESS_IF.$ACCESS_VLAN
+	fi
+fi
+# the address(es) the APs send GRE to: TWAG_IP (floating on a pair) unless TUNNEL_LOCAL_IP is another /32 on a single node
+TUN_EXTRA=''
+[ "$TUNNEL_ON" != yes ] || [ "$TUNNEL_LOCAL_IP" = "$TWAG_IP" ] || TUN_EXTRA=$TUNNEL_LOCAL_IP
 # the source of the routes OSPF installs: the node loopback on a pair node (it holds no service /32 until it is
 # active), else the floating address
 SRC=${NODE_LOOPBACK:-$TWAG_IP}
-SRC_ADDRS="$TWAG_IP ${NODE_LOOPBACK:-}"
+SRC_ADDRS="$TWAG_IP ${NODE_LOOPBACK:-} $TUN_EXTRA"
 BFD_PROFILE=easyagw # the BFD timers of the transit link (OSPF_BFD=yes)
 
 # --- the files
@@ -116,6 +136,7 @@ printf '[NetDev]\nName=twag0\nKind=dummy\n' >"$ST/twag0.netdev"
 		echo "# HA node: TWAG_IP comes from the HA controller (/run/systemd/network/10-twag0.network.d) on the active node only"
 	else
 		echo "Address=$TWAG_IP/32"
+		[ -z "$TUN_EXTRA" ] || { echo "# The tunnel endpoint (TUNNEL_LOCAL_IP): a second /32 on this dummy, announced like TWAG_IP"; echo "Address=$TUN_EXTRA/32"; }
 	fi
 } >"$ST/twag0.network"
 if [ -n "$NODE_LOOPBACK" ]; then
@@ -126,17 +147,25 @@ if [ -n "$NODE_LOOPBACK" ]; then
 	} >"$ST/dummy-node.network"
 fi
 # the access side: no address on the NIC. The daemon answers DHCP and ARP for the virtual gateway with raw sockets.
-if [ -n "$ACCESS_VLAN" ]; then
-	printf '[NetDev]\nName=%s\nKind=vlan\n\n[VLAN]\nId=%s\n' "$A" "$ACCESS_VLAN" >"$ST/access.netdev"
+if [ "$ACCESS_PHYS" = yes ]; then
+	if [ -n "$ACCESS_VLAN" ]; then
+		printf '[NetDev]\nName=%s\nKind=vlan\n\n[VLAN]\nId=%s\n' "$A" "$ACCESS_VLAN" >"$ST/access.netdev"
+		{
+			echo "# The access NIC: only the VLAN sub-interface $A is used"
+			printf '[Match]\nName=%s\n\n[Network]\nVLAN=%s\nLinkLocalAddressing=no\nIPv6AcceptRA=no\nConfigureWithoutCarrier=yes\nIPv4ReversePathFilter=no\n' "$ACCESS_IF" "$A"
+		} >"$ST/access-parent.network"
+	fi
 	{
-		echo "# The access NIC: only the VLAN sub-interface $A is used"
-		printf '[Match]\nName=%s\n\n[Network]\nVLAN=%s\nLinkLocalAddressing=no\nIPv6AcceptRA=no\nConfigureWithoutCarrier=yes\nIPv4ReversePathFilter=no\n' "$ACCESS_IF" "$A"
-	} >"$ST/access-parent.network"
+		echo "# The access side: the access points' VLAN. No address; the gateway answers for $ACCESS_GATEWAY_IP itself."
+		printf '[Match]\nName=%s\n\n[Network]\nLinkLocalAddressing=no\nIPv6AcceptRA=no\nConfigureWithoutCarrier=yes\nIPv4ReversePathFilter=no\n' "$A"
+	} >"$ST/access.network"
+elif [ "$BRIDGE_NET" = yes ]; then
+	printf '[NetDev]\nName=%s\nKind=bridge\n' "$A" >"$ST/access.netdev"
+	{
+		echo "# The tunnel bridge (TUNNEL_MANAGE_BRIDGE=no): networkd owns it, the daemon adds the GRE ports. No address."
+		printf '[Match]\nName=%s\n\n[Network]\nLinkLocalAddressing=no\nIPv6AcceptRA=no\nConfigureWithoutCarrier=yes\nIPv4ReversePathFilter=no\n' "$A"
+	} >"$ST/access.network"
 fi
-{
-	echo "# The access side: the access points' VLAN. No address; the gateway answers for $ACCESS_GATEWAY_IP itself."
-	printf '[Match]\nName=%s\n\n[Network]\nLinkLocalAddressing=no\nIPv6AcceptRA=no\nConfigureWithoutCarrier=yes\nIPv4ReversePathFilter=no\n' "$A"
-} >"$ST/access.network"
 {
 	echo "# Transit: the OSPF link ($T)"
 	printf '[Match]\nName=%s\n\n[Network]\nAddress=%s/%s\nLinkLocalAddressing=no\nIPv6AcceptRA=no\n' "$T" "$TRANSIT_IP" "$TRANSIT_PREFIX"
@@ -157,11 +186,18 @@ if [ -n "$TRANSIT_MTU" ]; then
 	} >"$ST/transit-mtu.conf"
 fi
 {
-	echo "# The EasyAGW gateway (deploy/network.sh): forwarding on for the UE traffic between gtp0 and the access side."
-	echo "# net.ipv4.conf.all.rp_filter is 0 because the kernel uses the larger of all and the interface; the access"
-	echo "# interface is set to 0 by networkd (IPv4ReversePathFilter=no), the other interfaces keep their own value."
-	echo "net.ipv4.ip_forward = 1"
-	echo "net.ipv4.conf.all.rp_filter = 0"
+	if [ "$ACCESS_SIDE" = yes ]; then
+		echo "# The EasyAGW gateway (deploy/network.sh): forwarding on for the UE traffic between gtp0 and the access side."
+		echo "# net.ipv4.conf.all.rp_filter is 0 because the kernel uses the larger of all and the interface; the access"
+		echo "# interface is set to 0 by networkd (IPv4ReversePathFilter=no), the other interfaces keep their own value."
+		echo "net.ipv4.ip_forward = 1"
+		echo "net.ipv4.conf.all.rp_filter = 0"
+	else
+		echo "# The EasyAGW gateway (deploy/network.sh): auth_only without an access NIC carries no user traffic, so no forwarding."
+		echo "# net.ipv4.conf.all.rp_filter is 0 because the kernel uses the larger of all and the interface (UE traffic of an SSID"
+		echo "# that the daemon's live config puts in another mode)."
+		echo "net.ipv4.conf.all.rp_filter = 0"
+	fi
 } >"$ST/sysctl.conf"
 {
 	echo "! EasyAGW, $NODE_NAME (deploy/network.sh). OSPF area $OSPF_AREA on transit ($T), broadcast;"
@@ -222,31 +258,90 @@ if [ "$HA" = 1 ] && [ -r "$OLD_FRR" ]; then
 	fi
 fi
 
+# --- the firewall (FIREWALL=yes): its own nftables table, policy accept, so it never closes a port the host needs (SSH,
+# management, OSPF, BFD). It opens the gateway's flows to their sources only and drops the same flows from anywhere else.
+FW_NFT=/etc/nftables.d/easyagw.nft FW_UNIT=easyagw-fw.service
+setlist() { local IFS=,; echo "$*" | sed 's/,/, /g'; }
+if [ "$FIREWALL" = yes ]; then
+	{
+		echo "# EasyAGW (deploy/network.sh): the gateway's own flows. Policy accept; only these flows are filtered."
+		echo "table inet easyagw_fw"
+		echo "delete table inet easyagw_fw"
+		echo "table inet easyagw_fw {"
+		# shellcheck disable=SC2086
+		echo "	set ap_nets { type ipv4_addr; flags interval; elements = { $(setlist $AP_SUBNETS) } }"
+		# shellcheck disable=SC2086
+		[ "$TUNNEL_ON" != yes ] || echo "	set tunnel_srcs { type ipv4_addr; flags interval; elements = { $(setlist $TUNNEL_ALLOWED_SOURCES) } }"
+		echo "	chain input {"
+		echo "		type filter hook input priority 0; policy accept;"
+		echo "		# RADIUS authentication and accounting: from the access points only"
+		echo "		udp dport { 1812, 1813 } ip saddr @ap_nets accept"
+		echo "		udp dport { 1812, 1813 } drop"
+		if [ "$RADSEC_ENABLED" = yes ]; then
+			echo "		# RadSec (RADIUS over TLS): from the access points / controllers only"
+			echo "		tcp dport $RADSEC_PORT ip saddr @ap_nets accept"
+			echo "		tcp dport $RADSEC_PORT drop"
+		fi
+		if [ "$TUNNEL_ON" = yes ]; then
+			echo "		# SoftGRE / EoGRE (IP protocol 47) and the keepalive ping, to the tunnel address, from the allowed networks only"
+			echo "		ip daddr $TUNNEL_LOCAL_IP ip protocol gre ip saddr @tunnel_srcs accept"
+			echo "		ip daddr $TUNNEL_LOCAL_IP icmp type echo-request ip saddr @tunnel_srcs accept"
+			echo "		ip daddr $TUNNEL_LOCAL_IP ip protocol { gre, icmp } drop"
+		fi
+		echo "	}"
+		echo "	chain output {"
+		echo "		type filter hook output priority 0; policy accept;"
+		echo "		# CoA / Disconnect-Request to the access points"
+		echo "		udp dport 3799 accept"
+		echo "	}"
+		echo "}"
+	} >"$ST/easyagw.nft"
+	cat >"$ST/easyagw-fw.service" <<X
+[Unit]
+Description=EasyAGW firewall (nftables table easyagw_fw)
+Documentation=https://github.com/Easy5GCore/EasyAGW
+After=network-pre.target
+Before=network.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f $FW_NFT
+ExecReload=/usr/sbin/nft -f $FW_NFT
+ExecStop=-/usr/sbin/nft delete table inet easyagw_fw
+
+[Install]
+WantedBy=multi-user.target
+X
+fi
+
 NETD=/etc/systemd/network
 FILES=(
 	"/etc/systemd/networkd.conf.d/10-keep-foreign.conf|keep-foreign.conf|0644"
 	"$NETD/10-twag0.netdev|twag0.netdev|0644"
 	"$NETD/10-twag0.network|twag0.network|0644"
-	"$NETD/15-$A.network|access.network|0644"
 	"$NETD/20-$T.network|transit.network|0644"
 	"/etc/sysctl.d/90-easyagw.conf|sysctl.conf|0644"
 	"/etc/frr/frr.conf|frr.conf|0640|frr:frr"
 )
-[ -z "$ACCESS_VLAN" ] || FILES+=("$NETD/10-$A.netdev|access.netdev|0644" "$NETD/15-$ACCESS_IF.network|access-parent.network|0644")
+if [ "$ACCESS_PHYS" = yes ] || [ "$BRIDGE_NET" = yes ]; then FILES+=("$NETD/15-$A.network|access.network|0644"); fi
+if [ "$ACCESS_PHYS" = yes ] && [ -n "$ACCESS_VLAN" ]; then FILES+=("$NETD/10-$A.netdev|access.netdev|0644" "$NETD/15-$ACCESS_IF.network|access-parent.network|0644"); fi
+if [ "$BRIDGE_NET" = yes ]; then FILES+=("$NETD/10-$A.netdev|access.netdev|0644"); fi
 [ -z "$NODE_LOOPBACK" ] || FILES+=("$NETD/10-dummy-node.netdev|dummy-node.netdev|0644" "$NETD/10-dummy-node.network|dummy-node.network|0644")
 [ -z "$TRANSIT_MTU" ] || FILES+=("$NETD/20-$T.network.d/40-mtu.conf|transit-mtu.conf|0644")
+[ "$FIREWALL" != yes ] || FILES+=("$FW_NFT|easyagw.nft|0640" "/etc/systemd/system/$FW_UNIT|easyagw-fw.service|0644")
 
 if [ "$DRY" = 1 ]; then
 	if [ -n "$OUT" ]; then out_files "$OUT"; say "rendered into $OUT"; exit 0; fi
 	if [ "$PRINT" = 1 ]; then print_files; exit 0; fi
-	say "dry run: $NODE_NAME, transit $TRANSIT_IP/$TRANSIT_PREFIX on $T, access $A, HA=$HA"
+	say "dry run: $NODE_NAME, transit $TRANSIT_IP/$TRANSIT_PREFIX on $T, access ${A:-none} (mode $ACCESS_MODE), HA=$HA"
 	report_files
 	exit 0
 fi
 
 # --- apply
 ip link show dev "$T" >/dev/null 2>&1 || die "TRANSIT_IF $T is not an interface of this host"
-ip link show dev "$ACCESS_IF" >/dev/null 2>&1 || die "ACCESS_IF $ACCESS_IF is not an interface of this host"
+[ "$ACCESS_PHYS" = no ] || ip link show dev "$ACCESS_IF" >/dev/null 2>&1 || die "ACCESS_IF $ACCESS_IF is not an interface of this host"
 apt_need vtysh:frr
 put_all
 MTUF=$NETD/20-$T.network.d/40-mtu.conf
@@ -275,7 +370,25 @@ if [ "$net_changed" = 1 ]; then
 	fi
 	[ -z "$TRANSIT_MTU" ] || ip link set dev "$T" mtu "$TRANSIT_MTU"
 	networkctl reload
-	networkctl reconfigure "$T" twag0 "$ACCESS_IF" "$A" ${NODE_LOOPBACK:+dummy-node} >/dev/null 2>&1 || true
+	# shellcheck disable=SC2086
+	networkctl reconfigure "$T" twag0 ${A:+$A} ${ACCESS_VLAN:+$ACCESS_IF} ${NODE_LOOPBACK:+dummy-node} >/dev/null 2>&1 || true
+fi
+# the firewall: checked before it is loaded; FIREWALL=no takes the table and its files away
+if [ "$FIREWALL" = yes ]; then
+	apt_need nft:nftables
+	if changed "$FW_NFT" || changed "/etc/systemd/system/$FW_UNIT" || ! systemctl is-active -q "$FW_UNIT"; then
+		nft -c -f "$FW_NFT" || die "$FW_NFT does not parse (the file is written; the firewall was not loaded)"
+		systemctl daemon-reload
+		systemctl enable -q "$FW_UNIT"
+		systemctl restart "$FW_UNIT"
+		echo "loaded the nftables table easyagw_fw"
+	fi
+elif [ -e "$PREFIX/.base$FW_NFT" ]; then
+	systemctl disable --now "$FW_UNIT" >/dev/null 2>&1 || true
+	nft delete table inet easyagw_fw >/dev/null 2>&1 || true
+	rm -f "$FW_NFT" "/etc/systemd/system/$FW_UNIT" "$PREFIX/.base$FW_NFT" "$PREFIX/.base/etc/systemd/system/$FW_UNIT"
+	systemctl daemon-reload
+	echo "removed the nftables table easyagw_fw (FIREWALL=no)"
 fi
 if [ "$frr_changed" = 1 ]; then
 	vtysh -C -f /etc/frr/frr.conf >/dev/null || die "/etc/frr/frr.conf does not parse (the file is written; FRR was not restarted)"
@@ -289,7 +402,7 @@ if [ "$frr_changed" = 1 ] || { [ "$transit_changed" = 1 ] && systemctl is-active
 	echo "warning: restarting FRR: the OSPF adjacency drops for a few seconds" >&2
 	systemctl restart frr
 fi
-say "network done ($NODE_NAME, transit $TRANSIT_IP/$TRANSIT_PREFIX on $T, access $A; $CHANGED files written, $KEPT kept)"
+say "network done ($NODE_NAME, transit $TRANSIT_IP/$TRANSIT_PREFIX on $T, access ${A:-none}; $CHANGED files written, $KEPT kept)"
 if [ "$HA" = 1 ]; then
 	echo "Pair node: TWAG_IP is added by the HA controller on the active node (see README, HA pair)."
 fi
