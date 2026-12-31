@@ -74,7 +74,7 @@ cmd_install() {
 		echo "the certificate in $ETC/tls (if missing) and $UNIT; enable and start it."
 		return 0
 	fi
-	apt_need openssl:openssl
+	apt_need openssl:openssl prometheus-node-exporter:prometheus-node-exporter
 	install -d -m 0755 "$KIT_STATE"
 	if [ -z "$BINARY" ]; then
 		apt_need go:golang-go git:git make:make

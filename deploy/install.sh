@@ -9,10 +9,13 @@
 #   --ha          this host is a node of a gateway HA pair (also implied by NODE_ID in the site file): everything is
 #                 installed, enabled, and started as standby; the HA controller makes one node active
 #   --ref REF     build this tag, branch or commit of the checkout (fetched from origin when unknown). Needs --commit
+#   --label TEXT  the version text to record for the build (default: the ref); an upgrade passes the tag it was asked for
 #   --commit SHA  the full 40-character commit REF must name. The install is refused when it names another one: a tag
 #                 can be moved, a commit cannot. Without --ref the checkout's HEAD is built (it must be clean)
 #   --binary F    install this daemon binary instead of building one (a release bundle: no toolchain, no internet).
 #                 --api-binary F does the same for the management API. With --commit the binary must say that commit
+#   --config-only render and install the config, unit and module files from the site file; build and replace no binary
+#                 (what the management API runs to apply site settings)
 #   --rollback    put the previous build back (kept by the last upgrade) and restart the daemon
 #   --dry-run     render the files into a temporary directory and show how they differ from the installed ones; build,
 #                 write and start nothing
@@ -32,16 +35,18 @@ shopt -u patsub_replacement 2>/dev/null || true
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 D=$ROOT/deploy
 SITE=/etc/easyagw-kit/site.env
-HA=0 DRY=0 PRINT=0 NOAPI=0 REF='' COMMIT='' BINARY='' APIBINARY='' ROLLBACK=0 PRESEED=''
+HA=0 DRY=0 PRINT=0 NOAPI=0 REF='' COMMIT='' BINARY='' APIBINARY='' ROLLBACK=0 PRESEED='' CONFIGONLY=0 LABEL=''
 while [ $# -gt 0 ]; do
 	case $1 in
 	--site) SITE=${2:?--site needs a file}; shift 2 ;;
 	--ha) HA=1; shift ;;
 	--ref) REF=${2:?--ref needs a tag, branch or commit}; shift 2 ;;
 	--commit) COMMIT=${2:?--commit needs the full commit}; shift 2 ;;
+	--label) LABEL=${2:?--label needs a text}; shift 2 ;;
 	--binary) BINARY=${2:?--binary needs a file}; shift 2 ;;
 	--api-binary) APIBINARY=${2:?--api-binary needs a file}; shift 2 ;;
 	--rollback) ROLLBACK=1; shift ;;
+	--config-only) CONFIGONLY=1; NOAPI=1; shift ;;
 	--dry-run) DRY=1; shift ;;
 	--print) DRY=1 PRINT=1; shift ;;
 	--no-api) NOAPI=1; shift ;;
@@ -189,66 +194,71 @@ modprobe gtp || die "modprobe gtp failed"
 say "kernel $(uname -r): gtp module loaded"
 
 # --- the build: from this checkout at a pinned commit, or the binaries given
-install -d -m 0755 "$KIT_STATE" "$KIT_STATE/builds"
-if [ -n "$BINARY" ]; then
-	[ -f "$BINARY" ] || die "--binary: no such file $BINARY"
-	have=$(bin_commit "$BINARY")
-	[ -n "$have" ] || die "--binary: $BINARY says no commit (easyagw -version)"
-	[ -z "$COMMIT" ] || [[ $COMMIT == "$have"* || $have == "${COMMIT:0:${#have}}" ]] || die "--binary says commit $have, not the expected $COMMIT: refusing"
-	NEW=$KIT_STATE/builds/$have
-	rm -rf -- "$NEW.tmp"
-	install -d "$NEW.tmp"
-	install -m 0755 "$BINARY" "$NEW.tmp/easyagw"
-	[ -z "$APIBINARY" ] || install -m 0755 "$APIBINARY" "$NEW.tmp/easyagw-api"
-	VERSION=$("$BINARY" -version | sed -n '1s/^EasyAGW //p')
-	rm -rf -- "$NEW"
-	mv "$NEW.tmp" "$NEW"
+NEWBIN=0 VERSION='' GOT='' APIARG=()
+if [ "$CONFIGONLY" = 1 ]; then
+	[ -x "$BIN" ] || die "--config-only: $BIN is not installed (run install.sh without it first)"
+	GOT=$(bin_commit "$BIN")
+	VERSION=$(sed -n 's/^version=//p' "$KIT_STATE/current.info" 2>/dev/null || true)
+	"$BIN" -validate -c "$ST/config.yaml" >/dev/null || { "$BIN" -validate -c "$ST/config.yaml" >&2 || true; die "the rendered config does not validate with $BIN (see above)"; }
 else
-	apt_need go:golang-go git:git make:make
-	if [ -n "$REF" ]; then
-		git_ rev-parse --verify --quiet "$REF^{commit}" >/dev/null || git_ fetch --quiet --tags origin "$REF" || true
-		FULL=$(resolve_pin "$REF" "$COMMIT")
-		VERSION=$REF
-	else
-		[ -z "$(git_ status --porcelain --untracked-files=no)" ] || die "the checkout has local changes: commit them, or pin a ref with --ref and --commit"
-		FULL=$(git_ rev-parse HEAD)
-		VERSION=$(git_ describe --tags --always 2>/dev/null || echo "${FULL:0:12}")
-	fi
-	NEW=$KIT_STATE/builds/${FULL:0:12}
-	if [ -x "$NEW/easyagw" ] && [ -x "$NEW/easyagw-api" ] && [ "$(bin_commit "$NEW/easyagw")" = "${FULL:0:12}" ]; then
-		echo "build ${FULL:0:12} present"
-	else
+	install -d -m 0755 "$KIT_STATE" "$KIT_STATE/builds"
+	if [ -n "$BINARY" ]; then
+		[ -f "$BINARY" ] || die "--binary: no such file $BINARY"
+		have=$(bin_commit "$BINARY")
+		[ -n "$have" ] || die "--binary: $BINARY says no commit (easyagw -version)"
+		[ -z "$COMMIT" ] || [[ ${COMMIT:0:${#have}} == "$have" ]] || die "--binary says commit $have, not the expected $COMMIT: refusing"
+		NEW=$KIT_STATE/builds/$have
 		rm -rf -- "$NEW.tmp"
-		build_source "$FULL" "$VERSION" "$NEW.tmp"
+		install -d "$NEW.tmp"
+		install -m 0755 "$BINARY" "$NEW.tmp/easyagw"
+		[ -z "$APIBINARY" ] || install -m 0755 "$APIBINARY" "$NEW.tmp/easyagw-api"
+		VERSION=$("$BINARY" -version | sed -n '1s/^EasyAGW //p')
 		rm -rf -- "$NEW"
 		mv "$NEW.tmp" "$NEW"
+	else
+		apt_need go:golang-go git:git make:make
+		if [ -n "$REF" ]; then
+			git_ rev-parse --verify --quiet "$REF^{commit}" >/dev/null || git_ fetch --quiet --tags origin "$REF" || true
+			FULL=$(resolve_pin "$REF" "$COMMIT")
+			VERSION=${LABEL:-$REF}
+		else
+			[ -z "$(git_ status --porcelain --untracked-files=no)" ] || die "the checkout has local changes: commit them, or pin a ref with --ref and --commit"
+			FULL=$(git_ rev-parse HEAD)
+			VERSION=$(git_ describe --tags --always 2>/dev/null || echo "${FULL:0:12}")
+		fi
+		NEW=$KIT_STATE/builds/${FULL:0:12}
+		if [ -x "$NEW/easyagw" ] && [ -x "$NEW/easyagw-api" ] && [ "$(bin_commit "$NEW/easyagw")" = "${FULL:0:12}" ]; then
+			echo "build ${FULL:0:12} present"
+		else
+			rm -rf -- "$NEW.tmp"
+			build_source "$FULL" "$VERSION" "$NEW.tmp"
+			rm -rf -- "$NEW"
+			mv "$NEW.tmp" "$NEW"
+		fi
 	fi
+	GOT=$(bin_commit "$NEW/easyagw")
+	[ -n "$GOT" ] || die "the built daemon says no commit"
+	[ -z "${FULL:-}" ] || [ "$GOT" = "${FULL:0:12}" ] || die "the built daemon says commit $GOT, not ${FULL:0:12}: refusing"
+	# the new config must validate with the new daemon before anything is installed
+	"$NEW/easyagw" -validate -c "$ST/config.yaml" >/dev/null || { "$NEW/easyagw" -validate -c "$ST/config.yaml" >&2 || true; die "the rendered config does not validate with $NEW/easyagw (see above)"; }
+	# keep the build that runs now, for a rollback (once per different build)
+	if [ -x "$BIN" ] && [ "$(bin_commit "$BIN")" != "$GOT" ]; then
+		rm -rf -- "$PREV"
+		install -d "$PREV"
+		cp -p "$BIN" "$PREV/easyagw"
+		[ ! -x "$API_BIN" ] || cp -p "$API_BIN" "$PREV/easyagw-api"
+		{ echo "version=$(sed -n 's/^version=//p' "$KIT_STATE/current.info" 2>/dev/null || true)"; echo "commit=$(bin_commit "$BIN")"; } >"$PREV/build.info"
+		say "kept the previous build ($(bin_commit "$BIN")) under $PREV for a rollback"
+	fi
+	if ! cmp -s "$NEW/easyagw" "$BIN"; then
+		install -m 0755 "$NEW/easyagw" "$BIN.new"
+		mv -f "$BIN.new" "$BIN"
+		NEWBIN=1
+		echo "wrote $BIN ($VERSION, $GOT)"
+	fi
+	{ echo "version=$VERSION"; echo "commit=$GOT"; echo "installed=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; } >"$KIT_STATE/current.info"
+	[ ! -x "$NEW/easyagw-api" ] || APIARG=(--binary "$NEW/easyagw-api")
 fi
-GOT=$(bin_commit "$NEW/easyagw")
-[ -n "$GOT" ] || die "the built daemon says no commit"
-[ -z "${FULL:-}" ] || [ "$GOT" = "${FULL:0:12}" ] || die "the built daemon says commit $GOT, not ${FULL:0:12}: refusing"
-# the new config must validate with the new daemon before anything is installed
-"$NEW/easyagw" -validate -c "$ST/config.yaml" >/dev/null || { "$NEW/easyagw" -validate -c "$ST/config.yaml" >&2 || true; die "the rendered config does not validate with $NEW/easyagw (see above)"; }
-
-# keep the build that runs now, for a rollback (once per different build)
-if [ -x "$BIN" ] && [ "$(bin_commit "$BIN")" != "$GOT" ]; then
-	rm -rf -- "$PREV"
-	install -d "$PREV"
-	cp -p "$BIN" "$PREV/easyagw"
-	[ ! -x "$API_BIN" ] || cp -p "$API_BIN" "$PREV/easyagw-api"
-	{ echo "version=$(sed -n 's/^version=//p' "$KIT_STATE/current.info" 2>/dev/null)"; echo "commit=$(bin_commit "$BIN")"; } >"$PREV/build.info"
-	say "kept the previous build ($(bin_commit "$BIN")) under $PREV for a rollback"
-fi
-NEWBIN=0
-if ! cmp -s "$NEW/easyagw" "$BIN"; then
-	install -m 0755 "$NEW/easyagw" "$BIN.new"
-	mv -f "$BIN.new" "$BIN"
-	NEWBIN=1
-	echo "wrote $BIN ($VERSION, $GOT)"
-fi
-{ echo "version=$VERSION"; echo "commit=$GOT"; echo "installed=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; } >"$KIT_STATE/current.info"
-APIARG=()
-[ ! -x "$NEW/easyagw-api" ] || APIARG=(--binary "$NEW/easyagw-api")
 
 # --- the user, the directories, the admin token
 getent group easyagw >/dev/null || groupadd --system easyagw
