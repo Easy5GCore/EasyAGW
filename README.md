@@ -60,6 +60,86 @@ Loopback by default (`127.0.0.1:8085`), bearer token read from a file. `GET /api
 
 Run one node active and one standby. The role comes from a role file (`active` or `standby`); the standby binds no RADIUS or DHCP listeners and the node promotes by rewriting the file (or `POST /api/v1/ha/role`). Each node uses its own GTP source address and its own Diameter Origin-Host so the SMF and AAA see two peers.
 
+## Install one node (by API)
+
+One Ubuntu 26.04 VM is installed and then managed entirely by API; nothing needs an interactive shell. The kit lives in [deploy/](deploy/) and is the same one the management API runs for settings, upgrades and rollbacks.
+
+The VM needs three NICs: a management NIC (your own netplan, address `MGMT_IP`), a transit NIC (`TRANSIT_IF`, configured by the kit) and an access NIC (`ACCESS_IF`) on the access point VLAN, which keeps no address. The guest agent (`qemu-guest-agent`) is the only way in before the API exists.
+
+1. Write the site file from [deploy/site.env.example](deploy/site.env.example) (see the site keys below) to `/etc/easyagw-kit/site.env` on the VM (guest agent file write, mode 0600).
+2. Fetch the kit pinned to a tag and its full commit, then install (guest agent exec, as root):
+
+   ```sh
+   git clone https://github.com/Easy5GCore/EasyAGW /opt/easyagw-src
+   cd /opt/easyagw-src
+   deploy/install.sh --site /etc/easyagw-kit/site.env --ref v0.1.0 --commit <40-hex commit of that tag>
+   ```
+
+   `--ref` needs `--commit`: the install is refused when the ref names another commit (a tag can move, a commit cannot). The script builds the daemon and the API from exactly that commit, installs the unit files, the network files (networkd, FRR OSPF, policy routing), starts the daemon and installs the management API.
+3. Get the one-use owner code (guest agent exec): `easyagw-api owner-code -json` prints the code, its expiry, the node's address and the API certificate fingerprint.
+4. EasyManager (or any client of the shared owner claim) claims the node over HTTPS on `MGMT_IP:8443` with that code and receives the owner token. From here on everything is the API below.
+
+Settings are changed with `PUT /api/v1/settings` and `POST /api/v1/settings/apply`. A change to a network key is applied with a confirm window: if `POST /api/v1/settings/confirm` does not arrive in time, the previous network is put back. Use `deploy/install.sh --print` or `--dry-run` to see exactly what a site file would write.
+
+### Site keys
+
+| Key | Meaning |
+| --- | --- |
+| `TWAG_IP` | the service address the access points send RADIUS to; on a pair the active node holds it |
+| `NODE_LOOPBACK` | this node's own /32 (S2a source, Diameter identity); per node |
+| `AAA_IP`, `AAA_PORT` | the 3GPP AAA (STa), port 3868 by default |
+| `PGW_GTPC_IP`, `PGW_GTPU_IP` | the core's SMF/PGW (S2a) |
+| `MCC`, `MNC` | home PLMN; the MNC length is explicit (`01` is two digits) |
+| `DEFAULT_APN`, `S2A_SOURCE`, `STA_IDENTITY` | default APN, GTP source (`node` or `service`), Diameter identity (`node` or `shared`) |
+| `ACCESS_IF`, `ACCESS_VLAN` | the access point NIC and optional VLAN (a sub-interface is made) |
+| `ACCESS_GATEWAY_IP`, `ACCESS_NETMASK`, `ACCESS_DNS`, `DHCP_LEASE_SEC` | the virtual gateway and DHCP the phones get |
+| `WIFI_POOL` | the UE pool the PGW assigns from (never imported from OSPF) |
+| `RADIUS_SECRET`, `AP_SUBNETS` | the shared RADIUS secret and the networks the APs send from |
+| `GTP_TABLE`, `TRANSIT_TABLE` | policy routing tables (UE traffic via `gtp0`, service traffic via the transit gateway) |
+| `NODE_NAME`, `TRANSIT_IF`, `TRANSIT_IP`, `TRANSIT_PREFIX`, `TRANSIT_GW`, `TRANSIT_MTU` | the host's name and its transit link; per node |
+| `OSPF_AREA`, `OSPF_IMPORT_NETS`, `OSPF_DENY_NETS` | which /32s OSPF may install |
+| `OSPF_AUTH_KEY`, `OSPF_HELLO`, `OSPF_DEAD`, `OSPF_COST` | OSPF on the transit link |
+| `OSPF_BFD`, `OSPF_BFD_INTERVAL`, `OSPF_BFD_MULTIPLIER` | BFD on the transit link |
+| `MGMT_IP` | the address the management API listens on (HTTPS 8443) |
+| `NODE_ID`, `PEER_NODE_NAME`, `PEER_MGMT_IP`, `PEER_TRANSIT_IP`, `PEER_LOOPBACK` | pair mode (set on a pair node only) |
+
+The daemon's own live keys (log level, per-AP RADIUS clients, the SSID table, DHCP option 120) belong to the daemon's config API; a re-render of its config file keeps them.
+
+### Network layout
+
+Routed (L3): the transit NIC carries OSPF on a transit VLAN, and each service is a /32 announced from the host. `TWAG_IP` (the RADIUS address) sits on the dummy interface `twag0`; `NODE_LOOPBACK` (the S2a and STa identity of the node) on `dummy-node`. OSPF is restarted, never reloaded, when its configuration changes. Policy rules are bound to those service addresses as the source, so UE traffic is never caught: service traffic leaves through `TRANSIT_TABLE` (default via `TRANSIT_GW`), UE traffic goes to `gtp0` through `GTP_TABLE`. The access NIC has no address of its own; the daemon answers DHCP and ARP for `ACCESS_GATEWAY_IP`. Reverse-path filtering is off on the access interface only. The daemon runs as an unprivileged user with `CAP_NET_ADMIN`, `CAP_NET_RAW` and `CAP_NET_BIND_SERVICE`.
+
+A file the kit wrote and you edited by hand is kept: a re-render writes its version next to it as `<file>.new` and the API lists it (`GET /api/v1/files`).
+
+### Management API
+
+`https://<MGMT_IP>:8443/api/v1/`, bearer token (the owner token), errors as `application/problem+json` with `{title,status,code,detail}`. `GET /health` and the owner claim are open.
+
+| Method and path | Purpose |
+| --- | --- |
+| `POST /owner/claim/hello`, `POST /owner/claim` | claim the node with the one-use code |
+| `GET /owner`, `PUT /owner`, `POST /owner/rotate`, `POST /owner/release`, `GET /owner/nodes`, `POST /owner/pins/ack` | the owner record, token rotation, release, certificate pins |
+| `GET /status`, `GET /version` | the node, kit revision, units, HA role, the daemon's status |
+| `GET /jobs`, `GET /jobs/{id}` | long operations run as serialised jobs |
+| `GET /settings`, `PUT /settings` | the site keys with validation, hash and hand-edit detection |
+| `POST /settings/apply`, `/settings/confirm`, `/settings/revert` | render and apply, with a confirm window for network changes |
+| `POST /settings/kept/{path}` | adopt or discard a kept `<file>.new` |
+| `GET /files`, `GET /files/{path}`, `PUT /files/{path}` | the managed files (secrets masked), hand edit of the daemon's config |
+| `GET /services`, `POST /services/{name}/{start,stop,restart,reload}` | the kit's units |
+| `GET /logs`, `GET /logs/stream` | the journal, tailed or followed |
+| `POST /backups/full`, `POST /restore` | age-encrypted (passphrase) backup of config and state, and its restore |
+| `GET /upgrade`, `POST /upgrade`, `POST /upgrade/rollback` | upgrade to a ref pinned by `expected_commit`; roll back to the kept previous build |
+| `GET /tls`, `POST /tls/stage`, `DELETE /tls/stage`, `POST /tls/activate` | rotate the API's certificate with an acknowledged pin |
+| `GET /metrics`, `GET /metrics/node` | the daemon's and the host's Prometheus metrics |
+| `GET /twag/status`, `/twag/sessions`, `/twag/aps`, `/twag/events` | the daemon's views |
+| `POST /twag/sessions/{imsi}/release`, `POST /twag/sessions/{mac}/disconnect`, `POST /twag/restart` | session control, daemon restart |
+| `GET /twag/config`, `POST /twag/config/validate`, `POST /twag/config/review`, `PUT /twag/config` | the daemon's config; a change needs the `plan_id` of its review |
+| `GET /ha`, `GET /ha/health`, `POST /ha/role` | HA state, health for the controller, role |
+
+### HA pair
+
+Set `NODE_ID` (and the peer keys) on both nodes. In pair mode `twag0` carries no address at boot and the daemon starts as standby. The pair controller (EasyCore-HA, a `twag` package) decides the active node: on promotion it adds `TWAG_IP` to `twag0`, writes `active` to the role file (or `POST /api/v1/ha/role`) and lowers the OSPF cost; on demotion it does the reverse. Each node keeps its own `NODE_LOOPBACK`, so the SMF and the AAA see two peers.
+
 ## Status
 
 The upstream project is under active development and lab validation; EasyAGW inherits that status. Pull requests are not sent upstream from this fork.

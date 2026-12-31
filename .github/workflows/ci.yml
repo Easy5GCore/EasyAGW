@@ -25,3 +25,42 @@ jobs:
         run: go install honnef.co/go/tools/cmd/staticcheck@latest && staticcheck ./...
       - name: govulncheck
         run: go install golang.org/x/vuln/cmd/govulncheck@latest && govulncheck ./...
+  mgmt:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mgmt
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: mgmt/go.mod
+          cache-dependency-path: mgmt/go.sum
+      - name: gofmt
+        run: test -z "$(gofmt -l .)"
+      - name: Build
+        run: go build ./...
+      - name: go vet
+        run: go vet ./...
+      - name: Test (race)
+        run: go test -race ./...
+      - name: staticcheck
+        run: go install honnef.co/go/tools/cmd/staticcheck@latest && staticcheck ./...
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: shellcheck
+        run: shellcheck -x -S warning deploy/*.sh deploy/tests/*.sh
+      - name: Build the daemon (the config test validates with it)
+        run: make build
+      - name: Kit tests
+        run: |
+          for t in deploy/tests/*.sh; do
+            [ "$(basename "$t")" = common.sh ] && continue
+            echo "== $t"
+            bash "$t"
+          done
