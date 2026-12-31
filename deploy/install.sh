@@ -318,6 +318,12 @@ if [ "$RADSEC_ENABLED" = yes ]; then
 	fi
 fi
 
+# --- the host network (deploy/network.sh): a plain install makes the transit link, the service /32s and OSPF itself. Not run
+# for --config-only or --no-api (the management API runs network.sh as its own step, and an upgrade changes no network).
+if [ "$NOAPI" = 0 ] && [ -z "${EASYCORE_MANAGED_BY:-}" ]; then
+	"$D/network.sh" --site "$SITE" $([ "$HA" = 0 ] || echo --ha)
+fi
+
 # --- the files
 put_all
 systemctl daemon-reload

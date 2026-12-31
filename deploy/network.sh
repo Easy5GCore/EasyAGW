@@ -343,6 +343,13 @@ fi
 ip link show dev "$T" >/dev/null 2>&1 || die "TRANSIT_IF $T is not an interface of this host"
 [ "$ACCESS_PHYS" = no ] || ip link show dev "$ACCESS_IF" >/dev/null 2>&1 || die "ACCESS_IF $ACCESS_IF is not an interface of this host"
 apt_need vtysh:frr
+# The frr package's own stock frr.conf (comments and the syslog line only) is not a hand edit: take it as the kit's base so
+# the first render replaces it instead of keeping it as frr.conf.new.
+FRRBASE=$PREFIX/.base/etc/frr/frr.conf
+if [ "$DRY" = 0 ] && [ -e /etc/frr/frr.conf ] && [ ! -e "$FRRBASE" ] && ! grep -qvE '^[[:space:]]*(#|$|log syslog informational$)' /etc/frr/frr.conf; then
+	install -d -m 0755 "$(dirname "$FRRBASE")"
+	cp -p /etc/frr/frr.conf "$FRRBASE"
+fi
 put_all
 MTUF=$NETD/20-$T.network.d/40-mtu.conf
 if [ -z "$TRANSIT_MTU" ] && [ -e "$MTUF" ] && [ -e "$PREFIX/.base$MTUF" ] && cmp -s "$MTUF" "$PREFIX/.base$MTUF"; then
