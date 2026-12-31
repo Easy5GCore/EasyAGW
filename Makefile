@@ -1,15 +1,15 @@
-APP=twag
+APP=easyagw
 BIN_DIR=bin
 CMD=./cmd/twag
-GOCACHE?=/tmp/vectorcore-twag-gocache
-GOMODCACHE?=/tmp/vectorcore-twag-gomodcache
-GOENV=GOCACHE=$(GOCACHE) GOMODCACHE=$(GOMODCACHE)
-VERSION?=dev
+MODULE=github.com/vectorcore/twag
+GOCACHE?=$(HOME)/.cache/easyagw-gocache
+GOENV=GOCACHE=$(GOCACHE)
+VERSION?=$(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT?=$(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_DATE?=$(shell date -u +%Y-%m-%dT%H:%M:%SZ)
-LDFLAGS=-X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildDate=$(BUILD_DATE)
+LDFLAGS=-X $(MODULE)/internal/buildinfo.Version=$(VERSION) -X $(MODULE)/internal/buildinfo.Commit=$(COMMIT) -X $(MODULE)/internal/buildinfo.Date=$(BUILD_DATE)
 
-.PHONY: build tidy test test-real-aaa clean install
+.PHONY: build tidy test vet fmt fmt-check staticcheck vuln check clean install
 
 build:
 	$(GOENV) go build -buildvcs=false -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$(APP) $(CMD)
@@ -18,16 +18,32 @@ tidy:
 	$(GOENV) go mod tidy
 
 test:
-	$(GOENV) go test ./...
+	$(GOENV) go test -race ./...
 
-test-real-aaa:
-	$(GOENV) go test ./cmd/twag -run TestRealAAAAttach -count=1 -v
+vet:
+	$(GOENV) go vet ./...
+
+fmt:
+	gofmt -w .
+
+fmt-check:
+	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
+
+staticcheck:
+	staticcheck ./...
+
+vuln:
+	govulncheck ./...
+
+# check = everything CI runs
+check: fmt-check vet staticcheck test vuln
 
 clean:
-	rm -rf $(BIN_DIR)
+	go clean -cache
+	$(RM) $(BIN_DIR)/$(APP)
 
 install: build
-	install -d /opt/vectorcore/twag/bin
-	install -d /etc/vectorcore/twag
-	install -d /var/log/vectorcore/twag
-	install -m 0755 $(BIN_DIR)/$(APP) /opt/vectorcore/twag/bin/$(APP)
+	install -d /opt/easyagw/bin
+	install -d /etc/easyagw
+	install -d /var/log/easyagw
+	install -m 0755 $(BIN_DIR)/$(APP) /opt/easyagw/bin/$(APP)

@@ -81,6 +81,12 @@ type gtpcTransaction struct {
 }
 
 func NewGTP(cfg config.PGWConfig, echoCfg config.GTPEchoConfig, log *slog.Logger) (*GTPClient, error) {
+	return newGTP(cfg, echoCfg, log, gtpControlPort)
+}
+
+// newGTP is NewGTP with an explicit remote GTP-C port (tests use a peer on a
+// random port; setting it before the read loop starts avoids a data race).
+func newGTP(cfg config.PGWConfig, echoCfg config.GTPEchoConfig, log *slog.Logger, remotePort int) (*GTPClient, error) {
 	echoCfg = normalizeEchoConfig(echoCfg, log)
 	localIP := net.ParseIP(cfg.LocalGTPCIP)
 	if localIP == nil {
@@ -103,7 +109,7 @@ func NewGTP(cfg config.PGWConfig, echoCfg config.GTPEchoConfig, log *slog.Logger
 		echoCfg:    echoCfg,
 		log:        log,
 		local:      conn.LocalAddr().(*net.UDPAddr),
-		remote:     &net.UDPAddr{IP: remoteIP, Port: gtpControlPort},
+		remote:     &net.UDPAddr{IP: remoteIP, Port: remotePort},
 		conn:       conn,
 		seq:        newGTPv2SequenceAllocator(),
 		pending:    make(map[uint32]*gtpcTransaction),

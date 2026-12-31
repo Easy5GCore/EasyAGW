@@ -740,7 +740,7 @@ func (s *Service) validatePostActivation(ctx context.Context, sess *session.Sess
 	if sess.RemoteGTPUTEID == 0 {
 		return fmt.Errorf("remote_gtpu_teid_missing")
 	}
-	if sess.Authorized != true {
+	if !sess.Authorized {
 		return fmt.Errorf("access_authorization_missing")
 	}
 	return nil

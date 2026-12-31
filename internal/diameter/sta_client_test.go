@@ -973,14 +973,6 @@ func assertEAPResponseIdentity(t *testing.T, avps []avp, wantIdentity string) {
 	}
 }
 
-func assertVendorSpecificApplication(t *testing.T, msg message, wantVendor uint32, wantApp uint32) {
-	t.Helper()
-	gotVendor, gotApp := cerVendorSpecificApplication(t, msg)
-	if gotVendor != wantVendor || gotApp != wantApp {
-		t.Fatalf("Vendor-Specific-Application-Id vendor=%d app=%d, want vendor=%d app=%d", gotVendor, gotApp, wantVendor, wantApp)
-	}
-}
-
 func eapAKAAttr(attrType byte, value []byte) []byte {
 	attrLen := pad4(4 + len(value))
 	out := make([]byte, attrLen)

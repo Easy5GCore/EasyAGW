@@ -720,7 +720,7 @@ func (c *STaDiameterClient) sendRequest(ctx context.Context, req message) (messa
 	conn := c.conn
 	c.mu.RUnlock()
 	if conn == nil {
-		return message{}, fmt.Errorf("Diameter peer is not open")
+		return message{}, fmt.Errorf("diameter peer is not open")
 	}
 	return c.sendRequestOnConn(ctx, conn, req)
 }

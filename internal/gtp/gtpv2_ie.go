@@ -149,10 +149,6 @@ func servingNetworkIE(realm string) (gtpv2IE, bool) {
 	return gtpv2IE{Type: ieServingNetwork, Payload: encodePLMN(mcc, mnc)}, true
 }
 
-func uint8IEInstance(typ uint8, instance uint8, v uint8) gtpv2IE {
-	return gtpv2IE{Type: typ, Instance: instance, Payload: []byte{v}}
-}
-
 func ambrIE(uplink, downlink uint32) gtpv2IE {
 	payload := make([]byte, 8)
 	binary.BigEndian.PutUint32(payload[0:4], uplink)

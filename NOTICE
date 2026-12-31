@@ -1,0 +1,17 @@
+EasyAGW
+Copyright 2026 the Easy5GCore contributors
+
+EasyAGW is a derivative work of VectorCore TWAG
+(https://github.com/vectorcore-mobile/vectorcore-twag), Copyright the
+VectorCore authors, licensed under the Apache License, Version 2.0.
+
+Modifications in this repository (admin API, metrics, per-AP RADIUS secrets,
+SSID policy, live configuration reload, high-availability identity and role
+handling) are also licensed under the Apache License, Version 2.0. See LICENSE.
+
+Third-party Go modules keep their own licenses:
+  - github.com/vishvananda/netlink  (Apache-2.0)
+  - github.com/vishvananda/netns    (Apache-2.0)
+  - golang.org/x/sys                (BSD-3-Clause)
+  - gopkg.in/yaml.v3                (MIT / Apache-2.0)
+  - layeh.com/radius                (MPL-2.0)

@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"runtime"
 	"runtime/pprof"
 	"syscall"
 	"time"
@@ -16,6 +15,7 @@ import (
 	"github.com/vectorcore/twag/internal/aaa"
 	"github.com/vectorcore/twag/internal/access"
 	"github.com/vectorcore/twag/internal/accessside"
+	"github.com/vectorcore/twag/internal/buildinfo"
 	"github.com/vectorcore/twag/internal/config"
 	"github.com/vectorcore/twag/internal/diameter"
 	"github.com/vectorcore/twag/internal/gtpu"
@@ -26,12 +26,6 @@ import (
 	"github.com/vectorcore/twag/internal/routing"
 	"github.com/vectorcore/twag/internal/session"
 	"github.com/vectorcore/twag/internal/userplane"
-)
-
-var (
-	version   = "dev"
-	commit    = "unknown"
-	buildDate = "unknown"
 )
 
 func main() {
@@ -47,13 +41,13 @@ func main() {
 	flag.Parse()
 
 	if showVersion {
-		fmt.Fprint(os.Stdout, buildInfo())
+		fmt.Fprint(os.Stdout, buildinfo.String())
 		return
 	}
 
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "VectorCore TWAG: %v\n", err)
+		fmt.Fprintf(os.Stderr, "EasyAGW: %v\n", err)
 		os.Exit(1)
 	}
 	if validateOnly {
@@ -63,7 +57,7 @@ func main() {
 
 	log, err := logging.New(cfg.Logging, debug)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "VectorCore TWAG: %v\n", err)
+		fmt.Fprintf(os.Stderr, "EasyAGW: %v\n", err)
 		os.Exit(1)
 	}
 	defer log.Close() //nolint:errcheck
@@ -78,7 +72,7 @@ func run(cfg *config.Config, log *slog.Logger) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	log.Info("TWAG starting", "version", version, "name", cfg.TWAG.Name, "realm", cfg.TWAG.Realm)
+	log.Info("EasyAGW starting", "version", buildinfo.Version, "commit", buildinfo.Commit, "name", cfg.TWAG.Name, "realm", cfg.TWAG.Realm)
 	log.Info("config loaded")
 	for _, warning := range cfg.Warnings {
 		log.Warn("config warning", "warning", warning)
@@ -243,8 +237,4 @@ func stopRuntime(ctx context.Context, log *slog.Logger, lifecycleSvc *lifecycle.
 
 func buildAccess(cfg *config.Config, log *slog.Logger) (access.Driver, error) {
 	return access.NewDriver(cfg.Access, log)
-}
-
-func buildInfo() string {
-	return fmt.Sprintf("VectorCore TWAG %s\ncommit: %s\nbuild_date: %s\ngo: %s\n", version, commit, buildDate, runtime.Version())
 }

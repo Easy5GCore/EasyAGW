@@ -159,13 +159,12 @@ func TestDeleteSessionIgnoresUnrelatedEchoResponse(t *testing.T) {
 }
 
 func TestInboundGTPCEchoRequestIsAnswered(t *testing.T) {
-	client := newTestGTPClient(t, silentUDPAddr(t), config.GTPEchoConfig{})
 	peerConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
 	if err != nil {
 		t.Fatalf("listen peer udp: %v", err)
 	}
 	defer peerConn.Close() //nolint:errcheck
-	client.remote = peerConn.LocalAddr().(*net.UDPAddr)
+	client := newTestGTPClient(t, peerConn.LocalAddr().(*net.UDPAddr), config.GTPEchoConfig{})
 
 	req := gtpv2Message{Type: gtpv2EchoRequest, Sequence: 1, Payload: recoveryIE(0).encode()}
 	encoded, err := req.encode()
@@ -789,15 +788,14 @@ func startEchoPGW(t *testing.T) (*net.UDPAddr, <-chan struct{}) {
 
 func newTestGTPClient(t *testing.T, remote *net.UDPAddr, echoCfg config.GTPEchoConfig) *GTPClient {
 	t.Helper()
-	client, err := NewGTP(config.PGWConfig{
+	client, err := newGTP(config.PGWConfig{
 		LocalGTPCIP:     "127.0.0.1",
 		RemotePGWGTPCIP: remote.IP.String(),
-	}, echoCfg, slog.New(slog.DiscardHandler))
+	}, echoCfg, slog.New(slog.DiscardHandler), remote.Port)
 	if err != nil {
 		t.Fatalf("NewGTP() error = %v", err)
 	}
 	t.Cleanup(func() { _ = client.Close() })
-	client.remote.Port = remote.Port
 	return client
 }
 

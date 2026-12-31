@@ -104,7 +104,7 @@ func decodeMessage(r io.Reader) (message, error) {
 	}
 	length := int(read24(prefix[1:4]))
 	if length < headerLen {
-		return message{}, fmt.Errorf("Diameter message length %d too short", length)
+		return message{}, fmt.Errorf("diameter message length %d too short", length)
 	}
 	rest := make([]byte, length-4)
 	if _, err := io.ReadFull(r, rest); err != nil {
