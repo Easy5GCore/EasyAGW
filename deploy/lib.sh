@@ -248,7 +248,10 @@ CHANGED=0 KEPT=0 CHANGED_FILES=() KEPT_FILES=()
 put() { # put <target> <staged file> <mode> [owner:group]
 	local dst=$1 new=$ST/$2 mode=$3 own=${4:-} base=$PREFIX/.base$1 opt=()
 	[ -z "$own" ] || opt=(-o "${own%%:*}" -g "${own##*:}")
-	install -d -m 0755 "$(dirname "$dst")" "$(dirname "$base")"
+	# Only missing directories are made (0755): an existing one keeps its mode, so /etc/easyagw stays 0770 root:easyagw,
+	# which the daemon needs to write config.yaml through its config API.
+	local dd
+	for dd in "$(dirname "$dst")" "$(dirname "$base")"; do [ -d "$dd" ] || install -d -m 0755 "$dd"; done
 	if [ -e "$dst" ] && cmp -s "$new" "$dst"; then
 		install -m 0644 "$new" "$base"
 		rm -f "$dst.new"
