@@ -81,7 +81,7 @@ A site does not need a VLAN to the gateway. The mode is chosen per SSID (`ssids[
 
 ## Admin API and metrics
 
-Loopback by default (`127.0.0.1:8085`), bearer token read from a file. `GET /api/v1/status`, `/sessions`, `/aps`, `/tunnels`, `/events`, `/health`, `GET|PUT /api/v1/config`, `POST /api/v1/config/validate`, `GET /api/v1/ha`, `POST /api/v1/ha/role`, `POST /api/v1/sessions/{imsi}/release`, `POST /api/v1/sessions/{mac}/disconnect`, and Prometheus `GET /metrics`. All keys, which are live (SIGHUP or API) and which need a restart are documented in `examples/easyagw.yaml`.
+Loopback by default (`127.0.0.1:8085`), bearer token read from a file. `GET /api/v1/status`, `/sessions` (filters, paging), `/aps` (with Disconnect/CoA results), `/tunnels`, `/events` (`?after=` is the history feed), `/passpoint`, `/health`, `GET|PUT /api/v1/config`, `POST /api/v1/config/validate`, `GET /api/v1/ha`, `POST /api/v1/ha/role`, `POST /api/v1/sessions/{imsi}/release`, `POST /api/v1/sessions/{mac}/disconnect`, and Prometheus `GET /metrics`. All keys, which are live (SIGHUP or API) and which need a restart are documented in `examples/easyagw.yaml`.
 
 ## High availability
 
@@ -105,7 +105,7 @@ Upgrading a site that ran the VLAN mode before the modes existed: add `ACCESS_MO
    ```
 
    `--ref` needs `--commit`: the install is refused when the ref names another commit (a tag can move, a commit cannot). The script builds the daemon and the API from exactly that commit, installs the unit files, the network files (networkd, FRR OSPF, policy routing), starts the daemon and installs the management API.
-3. Get the one-use owner code (guest agent exec): `easyagw-api owner-code -json` prints the code, its expiry, the node's address and the API certificate fingerprint.
+3. Get the one-use owner code (guest agent exec): `easyagw-api owner-code -json` prints the code, its expiry, the node's address and the API certificate fingerprint. Where EasyManager creates the node, claim at birth instead: install with `--owner-preseed FILE` and no code is read out. Both are API-only (the hypervisor's guest agent), no SSH; see [docs/MGMT-API.md](docs/MGMT-API.md#owner-claim-everything-by-api-no-ssh).
 4. EasyManager (or any client of the shared owner claim) claims the node over HTTPS on `MGMT_IP:8443` with that code and receives the owner token. From here on everything is the API below.
 
 Settings are changed with `PUT /api/v1/settings` and `POST /api/v1/settings/apply`. A change to a network key is applied with a confirm window: if `POST /api/v1/settings/confirm` does not arrive in time, the previous network is put back. Use `deploy/install.sh --print` or `--dry-run` to see exactly what a site file would write.
@@ -176,6 +176,8 @@ A file the kit wrote and you edited by hand is kept: a re-render writes its vers
 
 ### Management API
 
+The full reference (every route with its permission, the owner claim flows, the typed configuration, the events feed, the Passpoint data and the metrics summary) is [docs/MGMT-API.md](docs/MGMT-API.md).
+
 `https://<MGMT_IP>:8443/api/v1/`, bearer token (the owner token), errors as `application/problem+json` with `{title,status,code,detail}`. `GET /health` and the owner claim are open.
 
 | Method and path | Purpose |
@@ -190,13 +192,17 @@ A file the kit wrote and you edited by hand is kept: a re-render writes its vers
 | `GET /files`, `GET /files/{path}`, `PUT /files/{path}` | the managed files (secrets masked), hand edit of the daemon's config |
 | `GET /services`, `POST /services/{name}/{start,stop,restart,reload}` | the kit's units |
 | `GET /logs`, `GET /logs/stream` | the journal, tailed or followed |
-| `POST /backups/full`, `POST /restore` | age-encrypted (passphrase) backup of config and state, and its restore |
+| `POST /backups/full`, `GET /backups`, `GET /backups/{name}`, `DELETE /backups/{name}` | age-encrypted (passphrase) backup of config and state, downloaded or kept on the node (newest 10) |
+| `POST /backups/inspect`, `POST /restore` | the mock restore (writes nothing, lists per file new/same/differs), and the restore (`apply=true` renders and restarts) |
 | `GET /upgrade`, `POST /upgrade`, `POST /upgrade/rollback` | upgrade to a ref pinned by `expected_commit`; roll back to the kept previous build |
 | `GET /tls`, `POST /tls/stage`, `DELETE /tls/stage`, `POST /tls/activate` | rotate the API's certificate with an acknowledged pin |
-| `GET /metrics`, `GET /metrics/node` | the daemon's and the host's Prometheus metrics |
-| `GET /twag/status`, `/twag/sessions`, `/twag/tunnels`, `/twag/aps`, `/twag/events` | the daemon's views; `/twag/sessions` takes `imsi`, `state`, `ssid` and `access_mode` (`auth_only`, `tunnel`, `vlan`) and each session carries `access_mode`, `msk_sent`, `accounting_active`, `last_accounting`; `/twag/tunnels` is `{enabled, count, tunnels[]}` with the counters and the sessions per tunnel |
+| `GET /metrics`, `GET /twag/metrics`, `GET /metrics/node` | the daemon's and the host's Prometheus metrics |
+| `GET /metrics/summary` | the monitoring counters (attach, EAP by cause, STa and S2a latency and failures, gtp0, DHCP, auth cache, per-AP RADIUS, Disconnect/CoA results) as JSON |
+| `GET /twag/status`, `/twag/sessions`, `/twag/tunnels`, `/twag/aps`, `/twag/events` | the daemon's views; `/twag/sessions` takes `imsi`, `msisdn`, `mac`, `apn`, `ap`, `state`, `ssid`, `access_mode` (`auth_only`, `tunnel`, `vlan`), `q`, `limit` and `offset`, and each session carries `dns` and `dns_source` (`pco` or `static`), `access_mode`, `msk_sent`, `accounting_active`, `last_accounting`; `/twag/tunnels` is `{enabled, count, tunnels[]}` with the counters and the sessions per tunnel |
 | `GET /radsec`, `POST /radsec/stage`, `DELETE /radsec/stage`, `POST /radsec/activate` | the RadSec server certificate, key and client CA (see RadSec certificates) |
 | `POST /twag/sessions/{imsi}/release`, `POST /twag/sessions/{mac}/disconnect`, `POST /twag/restart` | session control, daemon restart |
+| `GET /twag/live`, `POST /twag/live/plan`, `PUT /twag/live` | the typed live configuration (SSID table, AP groups with masked secrets, DHCP option 120, log level, S2a echo timers, Passpoint data); a change is planned, then applied with its `plan_id` |
+| `GET /twag/passpoint`, `PUT /twag/passpoint` | the data EasyManager's Passpoint profile generator uses (realm, PLMN with the MNC length, NAI realms with EAP-SIM/AKA/AKA' and credential types, roaming consortium, venue, domains, operator names, HESSID); not enforced by the gateway |
 | `GET /twag/config`, `POST /twag/config/validate`, `POST /twag/config/review`, `PUT /twag/config` | the daemon's config; a change needs the `plan_id` of its review |
 | `GET /ha`, `GET /ha/health`, `POST /ha/role` | HA state, health for the controller, role |
 

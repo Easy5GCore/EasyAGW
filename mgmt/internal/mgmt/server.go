@@ -100,6 +100,10 @@ func (s *Server) Handler() http.Handler {
 	// backups, upgrade
 	m.HandleFunc("POST /api/v1/backups/full", own(s.backup))
 	m.HandleFunc("POST /api/v1/restore", own(s.restore))
+	m.HandleFunc("POST /api/v1/backups/inspect", own(s.backupInspect))
+	m.HandleFunc("GET /api/v1/backups", own(s.backupList))
+	m.HandleFunc("GET /api/v1/backups/{name}", own(s.backupGet))
+	m.HandleFunc("DELETE /api/v1/backups/{name}", own(s.backupDelete))
 	m.HandleFunc("GET /api/v1/upgrade", own(s.upgradeState))
 	m.HandleFunc("POST /api/v1/upgrade", own(s.upgrade))
 	m.HandleFunc("POST /api/v1/upgrade/rollback", own(s.rollback))
@@ -119,6 +123,8 @@ func (s *Server) Handler() http.Handler {
 	// metrics
 	m.HandleFunc("GET /api/v1/metrics", own(s.daemonMetrics))
 	m.HandleFunc("GET /api/v1/metrics/node", own(s.nodeMetrics))
+	m.HandleFunc("GET /api/v1/metrics/summary", own(s.metricsSummary))
+	m.HandleFunc("GET /api/v1/twag/metrics", own(s.daemonMetrics)) // the daemon's Prometheus text, under the gateway's own prefix
 
 	// the daemon (the gateway): its admin API through this one
 	m.HandleFunc("GET /api/v1/twag/status", own(s.twagStatus))
@@ -133,6 +139,11 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /api/v1/twag/config/validate", own(s.twagConfigValidate))
 	m.HandleFunc("POST /api/v1/twag/config/review", own(s.twagConfigReview))
 	m.HandleFunc("PUT /api/v1/twag/config", own(s.twagConfigPut))
+	m.HandleFunc("GET /api/v1/twag/live", own(s.twagLiveGet))
+	m.HandleFunc("POST /api/v1/twag/live/plan", own(s.twagLivePlan))
+	m.HandleFunc("PUT /api/v1/twag/live", own(s.twagLivePut))
+	m.HandleFunc("GET /api/v1/twag/passpoint", own(s.twagPasspointGet))
+	m.HandleFunc("PUT /api/v1/twag/passpoint", own(s.twagPasspointPut))
 
 	// HA hooks (what the pair controller and EasyManager need from this node)
 	m.HandleFunc("GET /api/v1/ha", own(s.haGet))

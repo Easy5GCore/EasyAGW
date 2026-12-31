@@ -146,6 +146,7 @@ var (
 	// reAccessMode: the filter of GET /sessions (the daemon's access modes).
 	reAccessMode = regexp.MustCompile(`^(auth_only|tunnel|vlan)$`)
 	reMAC        = regexp.MustCompile(`^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$`)
+	reFree       = regexp.MustCompile(`^.{1,64}$`)
 )
 
 func (s *Server) twagStatus(w http.ResponseWriter, r *http.Request, _ *Owner) {
@@ -153,7 +154,8 @@ func (s *Server) twagStatus(w http.ResponseWriter, r *http.Request, _ *Owner) {
 }
 
 func (s *Server) twagSessions(w http.ResponseWriter, r *http.Request, _ *Owner) {
-	q, err := query(r, map[string]*regexp.Regexp{"imsi": reDigits, "state": reTok, "ssid": regexp.MustCompile(`^.{1,64}$`), "access_mode": reAccessMode})
+	q, err := query(r, map[string]*regexp.Regexp{"imsi": reDigits, "msisdn": reDigits, "state": reTok, "ssid": reFree, "access_mode": reAccessMode,
+		"mac": reMAC, "apn": reFree, "ap": reFree, "q": reFree, "limit": reDigits, "offset": reDigits})
 	if err != nil {
 		s.problem(w, 422, "twag.query", err.Error())
 		return
@@ -171,7 +173,9 @@ func (s *Server) twagAPs(w http.ResponseWriter, r *http.Request, _ *Owner) {
 }
 
 func (s *Server) twagEvents(w http.ResponseWriter, r *http.Request, _ *Owner) {
-	q, err := query(r, map[string]*regexp.Regexp{"limit": reDigits, "since_id": reDigits, "type": reTok})
+	// after + limit: the history feed in the ePDG's shape ({boot_id, next, lost, events[]}, oldest first); since_id + type + limit: the
+	// newest-first list.
+	q, err := query(r, map[string]*regexp.Regexp{"limit": reDigits, "since_id": reDigits, "type": reTok, "after": regexp.MustCompile(`^[0-9]{0,18}$`)})
 	if err != nil {
 		s.problem(w, 422, "twag.query", err.Error())
 		return
@@ -330,34 +334,43 @@ func (s *Server) twagConfigReview(w http.ResponseWriter, r *http.Request, _ *Own
 	}
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
+	plan, ok := s.reviewYAML(w, r, in.YAML)
+	if !ok {
+		return
+	}
+	s.json(w, 200, plan)
+}
+
+// reviewYAML is the review of a proposed file (cfgMu held). On a failure it has answered and returns ok=false.
+func (s *Server) reviewYAML(w http.ResponseWriter, r *http.Request, proposed string) (map[string]any, bool) {
 	cur, status, b, err := s.getDaemonConfig(r.Context(), false)
 	if err != nil {
 		s.problem(w, 503, "twag.down", err.Error())
-		return
+		return nil, false
 	}
 	if cur == nil {
 		s.daemonErr(w, status, b)
-		return
+		return nil, false
 	}
-	vs, vb, _, err := s.daemon(r.Context(), "POST", "/api/v1/config/validate", map[string]any{"yaml": in.YAML})
+	vs, vb, _, err := s.daemon(r.Context(), "POST", "/api/v1/config/validate", map[string]any{"yaml": proposed})
 	if err != nil {
 		s.problem(w, 503, "twag.down", err.Error())
-		return
+		return nil, false
 	}
 	var plan map[string]any
 	if (vs != 200 && vs != 422) || json.Unmarshal(vb, &plan) != nil {
 		s.daemonErr(w, vs, vb)
-		return
+		return nil, false
 	}
 	base := sha([]byte(cur.YAML))
 	plan["base_hash"] = base
-	plan["diff"], plan["changed"] = unifiedDiff(maskSecrets(cur.YAML), maskSecrets(in.YAML))
-	plan["secrets_changed"] = secretsOf(cur.YAML) != secretsOf(in.YAML)
+	plan["diff"], plan["changed"] = unifiedDiff(maskSecrets(cur.YAML), maskSecrets(proposed))
+	plan["secrets_changed"] = secretsOf(cur.YAML) != secretsOf(proposed)
 	if v, _ := plan["valid"].(bool); v {
-		plan["plan_id"] = planID(base, in.YAML)
+		plan["plan_id"] = planID(base, proposed)
 	}
 	s.audit.Write(AuditEntry{Action: "twag.config.review", Result: fmt.Sprint(plan["valid"]), Remote: clientIP(r)})
-	s.json(w, 200, plan)
+	return plan, true
 }
 
 // twagConfigPut is PUT /twag/config: apply a reviewed file. plan_id must be the one the review gave for exactly this
@@ -369,6 +382,11 @@ func (s *Server) twagConfigPut(w http.ResponseWriter, r *http.Request, _ *Owner)
 	}
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
+	s.applyYAML(w, r, in)
+}
+
+// applyYAML applies a reviewed file (cfgMu held) and answers.
+func (s *Server) applyYAML(w http.ResponseWriter, r *http.Request, in configIn) {
 	cur, status, b, err := s.getDaemonConfig(r.Context(), false)
 	if err != nil {
 		s.problem(w, 503, "twag.down", err.Error())

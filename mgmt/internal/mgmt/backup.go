@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -181,6 +182,9 @@ func (s *Server) makeBackup(pass string) ([]byte, error) {
 func (s *Server) backup(w http.ResponseWriter, r *http.Request, _ *Owner) {
 	var in struct {
 		Passphrase string `json:"passphrase"`
+		// Store keeps the file on the node (GET /backups lists it, GET /backups/{name} downloads it) and answers its
+		// description instead of the file.
+		Store bool `json:"store"`
 	}
 	if !s.decode(w, r, &in) {
 		return
@@ -200,6 +204,15 @@ func (s *Server) backup(w http.ResponseWriter, r *http.Request, _ *Owner) {
 	site, _ := s.readSite()
 	name := fmt.Sprintf("easyagw-%s-%s.age", orStr(site["NODE_NAME"], "node"), s.cfg.Now().UTC().Format("20060102-150405"))
 	sum := sha256.Sum256(b)
+	if in.Store {
+		if err := s.storeBackup(name, b); err != nil {
+			s.problem(w, 500, "backup.store", err.Error())
+			return
+		}
+		s.audit.Write(AuditEntry{Action: "backup.store", Target: name, Result: "ok", Remote: clientIP(r), Detail: map[string]any{"bytes": len(b)}})
+		s.json(w, 201, map[string]any{"name": name, "bytes": len(b), "sha256": hex.EncodeToString(sum[:]), "created": s.cfg.Now().UTC()})
+		return
+	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	w.Header().Set("X-Backup-SHA256", hex.EncodeToString(sum[:]))
@@ -258,7 +271,8 @@ func openBackup(b []byte, pass string) (*backupManifest, map[string][]byte, erro
 	return &man, files, nil
 }
 
-// restore is POST /restore (multipart: file, passphrase, optionally apply=true): the files go back, and with apply the
+// restore is POST /restore (multipart: file, passphrase, optionally apply=true, or dry_run=true for the mock restore that
+// writes nothing): the files go back, and with apply the
 // daemon's config is rendered again and the daemon restarted. Files the backup holds outside the saved set are refused.
 func (s *Server) restore(w http.ResponseWriter, r *http.Request, _ *Owner) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxUpload)
@@ -292,6 +306,10 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request, _ *Owner) {
 			s.problem(w, 422, "restore.path", "the backup holds a path this API does not restore: "+e.Path)
 			return
 		}
+	}
+	if r.FormValue("dry_run") == "true" {
+		s.json(w, 200, s.mockRestore(man, files))
+		return
 	}
 	var restored []string
 	var werr error
@@ -336,3 +354,126 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request, _ *Owner) {
 }
 
 func (s *Server) siteVal(k string) string { v, _ := s.readSite(); return v[k] }
+
+// mockRestore says what a restore would do, writing nothing: per file whether it is new, the same or different from what
+// is installed now, and whether this API would restore it. The archive has been decrypted and every checksum verified.
+func (s *Server) mockRestore(man *backupManifest, files map[string][]byte) map[string]any {
+	type item struct {
+		Path   string `json:"path"`
+		Bytes  int    `json:"bytes"`
+		Status string `json:"status"` // new, same, differs
+		OK     bool   `json:"restorable"`
+	}
+	items := []item{}
+	ok := true
+	for _, e := range man.Files {
+		it := item{Path: e.Path, Bytes: e.Size, OK: s.restorable(e.Path)}
+		cur, err := os.ReadFile(s.cfg.root(e.Path))
+		switch {
+		case err != nil:
+			it.Status = "new"
+		case sha(cur) == sha(files[strings.TrimPrefix(e.Path, "/")]):
+			it.Status = "same"
+		default:
+			it.Status = "differs"
+		}
+		ok = ok && it.OK
+		items = append(items, it)
+	}
+	return map[string]any{"dry_run": true, "valid": true, "restorable": ok, "created": man.Created, "node": man.Node, "kit": man.Kit, "files": items}
+}
+
+// ---- backups kept on the node
+
+var reBackupName = regexp.MustCompile(`^easyagw-[A-Za-z0-9._-]{1,64}-[0-9]{8}-[0-9]{6}\.age$`)
+
+const keepBackups = 10
+
+func (s *Server) backupDir() string { return filepath.Join(s.cfg.State, "backups") }
+
+func (s *Server) storeBackup(name string, b []byte) error {
+	if !reBackupName.MatchString(name) {
+		return fmt.Errorf("the backup name %q is not a name this API keeps", name)
+	}
+	if err := os.MkdirAll(s.backupDir(), 0o700); err != nil {
+		return err
+	}
+	if err := writeFile(filepath.Join(s.backupDir(), name), b, 0o600); err != nil {
+		return err
+	}
+	// keep the newest keepBackups (the names sort by their timestamp for one node)
+	list := s.listBackups()
+	for i := keepBackups; i < len(list); i++ {
+		_ = os.Remove(filepath.Join(s.backupDir(), list[i].Name))
+	}
+	return nil
+}
+
+type storedBackup struct {
+	Name    string    `json:"name"`
+	Bytes   int64     `json:"bytes"`
+	Created time.Time `json:"created"`
+}
+
+// listBackups is the kept backups, newest first.
+func (s *Server) listBackups() []storedBackup {
+	out := []storedBackup{}
+	ents, _ := os.ReadDir(s.backupDir())
+	for _, e := range ents {
+		if !reBackupName.MatchString(e.Name()) {
+			continue
+		}
+		if info, err := e.Info(); err == nil && info.Mode().IsRegular() {
+			out = append(out, storedBackup{Name: e.Name(), Bytes: info.Size(), Created: info.ModTime().UTC()})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Created.After(out[j].Created) || (out[i].Created.Equal(out[j].Created) && out[i].Name > out[j].Name)
+	})
+	return out
+}
+
+// backupList is GET /backups.
+func (s *Server) backupList(w http.ResponseWriter, _ *http.Request, _ *Owner) {
+	s.json(w, 200, map[string]any{"backups": s.listBackups(), "keep": keepBackups})
+}
+
+// backupGet is GET /backups/{name}: the kept file as a download.
+func (s *Server) backupGet(w http.ResponseWriter, r *http.Request, _ *Owner) {
+	name := r.PathValue("name")
+	if !reBackupName.MatchString(name) {
+		s.problem(w, 404, "backup.none", "no such backup")
+		return
+	}
+	b, err := os.ReadFile(filepath.Join(s.backupDir(), name))
+	if err != nil {
+		s.problem(w, 404, "backup.none", "no such backup")
+		return
+	}
+	sum := sha256.Sum256(b)
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	w.Header().Set("X-Backup-SHA256", hex.EncodeToString(sum[:]))
+	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+	_, _ = w.Write(b)
+}
+
+// backupDelete is DELETE /backups/{name}.
+func (s *Server) backupDelete(w http.ResponseWriter, r *http.Request, _ *Owner) {
+	name := r.PathValue("name")
+	if !reBackupName.MatchString(name) || os.Remove(filepath.Join(s.backupDir(), name)) != nil {
+		s.problem(w, 404, "backup.none", "no such backup")
+		return
+	}
+	s.audit.Write(AuditEntry{Action: "backup.delete", Target: name, Result: "ok", Remote: clientIP(r)})
+	s.json(w, 200, map[string]any{"deleted": name})
+}
+
+// backupInspect is POST /backups/inspect (multipart: file, passphrase): the mock restore, the same as POST /restore with dry_run.
+func (s *Server) backupInspect(w http.ResponseWriter, r *http.Request, o *Owner) {
+	r.Form = nil
+	q := r.URL.Query()
+	q.Set("dry_run", "true")
+	r.URL.RawQuery = q.Encode()
+	s.restore(w, r, o)
+}

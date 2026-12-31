@@ -154,6 +154,15 @@ func (d *fakeDaemon) handler() http.Handler {
 		}
 		jw(w, 200, map[string]any{"released": r.PathValue("k")})
 	})
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, promText)
+	})
+	mux.HandleFunc("GET /api/v1/passpoint", func(w http.ResponseWriter, r *http.Request) {
+		jw(w, 200, map[string]any{"enforced": false, "realm": "epc.example", "nai_realms": []any{}})
+	})
+	mux.HandleFunc("GET /api/v1/events", func(w http.ResponseWriter, r *http.Request) {
+		jw(w, 200, map[string]any{"boot_id": "b1", "next": 0, "events": []any{}, "q": r.URL.RawQuery})
+	})
 	mux.HandleFunc("GET /api/v1/config", func(w http.ResponseWriter, r *http.Request) {
 		d.mu.Lock()
 		defer d.mu.Unlock()
@@ -298,3 +307,27 @@ func jsonField(t *testing.T, b []byte, path ...string) string {
 	s, _ := v.(string)
 	return s
 }
+
+const promText = `# HELP easyagw_sessions x
+# TYPE easyagw_sessions gauge
+easyagw_sessions{state="active"} 4
+easyagw_attach_total{result="success",wifi_mode="internet_via_epdg"} 9
+easyagw_attach_total{result="failure",wifi_mode="internet_via_epdg"} 1
+easyagw_eap_total{cause="",result="success"} 8
+easyagw_eap_total{cause="aaa_rejected",result="failure"} 2
+easyagw_sta_up 1
+easyagw_sta_der_total{result="ok"} 10
+easyagw_sta_der_seconds_sum 5
+easyagw_sta_der_seconds_count 10
+easyagw_s2a_create_total{cause="request_accepted",result="ok"} 7
+easyagw_s2a_create_total{cause="timeout",result="error"} 2
+easyagw_gtp0_bytes_total{direction="rx"} 1000
+easyagw_gtp0_bytes_total{direction="tx"} 2000
+easyagw_gtpu_error_indications_total 3
+easyagw_auth_cache_total{result="hit"} 5
+easyagw_radius_ap_requests_total{ap="ap-lobby",kind="access_request"} 12
+easyagw_radius_ap_responses_total{ap="ap-lobby",code="accept"} 9
+easyagw_radius_ap_responses_total{ap="ap-lobby",code="reject"} 1
+easyagw_dm_total{kind="disconnect",result="ack"} 2
+easyagw_ha_role{role="active"} 1
+`

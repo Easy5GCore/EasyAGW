@@ -1,6 +1,6 @@
 # EasyAGW daemon configuration, rendered by deploy/install.sh from the site file (@NODE_NAME@).
 # SITE keys here are owned by the site file (change them there, or by the management API settings, and apply).
-# LIVE keys (logging.level, radius.clients, ssids, access.dhcp.pcscf_option_120) belong to the daemon's own config API:
+# LIVE keys (logging.level, radius.clients, ssids, access.dhcp.pcscf_option_120, passpoint, gtp.control_echo, gtp.user_echo) belong to the daemon's own config API:
 # a re-render keeps the values found in the installed file, and writes these only the first time. The RADIUS secret and
 # the AP subnets are site keys (RADIUS_SECRET, AP_SUBNETS): the site file wins, because the daemon would otherwise
 # never see a change made there.

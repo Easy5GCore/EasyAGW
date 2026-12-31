@@ -252,6 +252,9 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request, o *Owner) {
 	if st, b, _, err := s.daemon(ctx, "GET", "/api/v1/status", nil); err == nil && st == 200 {
 		out["twag"] = jsonRaw(b)
 		out["role"] = jsonGet(b, "role")
+		if bm, ok := jsonGet(b, "build").(map[string]any); ok {
+			out["version"] = bm["version"]
+		}
 		out["access"] = accessSummary(out["access"].(map[string]any), b)
 	} else {
 		out["twag_error"] = "the gateway daemon does not answer on this node"
