@@ -80,7 +80,6 @@ var LiveKeyPrefixes = []string{
 	"radius.clients",
 	"radius.allowed_source_subnets",
 	"radius.vlan_id",
-	"radius.access_accept.",
 	"access.dhcp.pcscf_option_120",
 	"ssids",
 }

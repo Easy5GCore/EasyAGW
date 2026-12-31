@@ -43,6 +43,7 @@ type liveState struct {
 
 type Server struct {
 	state            atomic.Pointer[liveState]
+	running          atomic.Bool
 	eap              EAPService
 	accounting       AccountingService
 	log              *slog.Logger
@@ -53,6 +54,18 @@ type Server struct {
 
 func (s *Server) lv() *liveState { return s.state.Load() }
 
+// Running reports whether the RADIUS listeners are bound.
+func (s *Server) Running() bool { return s.running.Load() }
+
+// ListenAddrs returns the authentication and accounting listen addresses.
+func (s *Server) ListenAddrs() (auth, acct string) {
+	cfg := s.lv().cfg
+	return cfg.ListenAddr, cfg.Accounting.ListenAddr
+}
+
+// SecretFor returns the live shared secret for a NAS address (used for CoA/DM).
+func (s *Server) SecretFor(ip net.IP) string { return s.lv().cfg.SecretFor(ip) }
+
 // SetSSIDPolicy installs the SSID policy table (live).
 func (s *Server) SetSSIDPolicy(ssids []config.SSIDPolicy) {
 	cur := *s.lv()
@@ -61,7 +74,7 @@ func (s *Server) SetSSIDPolicy(ssids []config.SSIDPolicy) {
 }
 
 // Reload applies the live RADIUS keys (secrets, clients, allowed sources,
-// VLAN, Access-Accept lifetime, SSID policy). Listener addresses and enable
+// VLAN, SSID policy). Listener addresses and enable
 // flags are site keys and keep their running values.
 func (s *Server) Reload(cfg config.RadiusConfig, sub config.SubscriberConfig, ssids []config.SSIDPolicy) {
 	old := s.lv()
@@ -69,6 +82,10 @@ func (s *Server) Reload(cfg config.RadiusConfig, sub config.SubscriberConfig, ss
 	cfg.ListenAddr = old.cfg.ListenAddr
 	cfg.Accounting.Enabled = old.cfg.Accounting.Enabled
 	cfg.Accounting.ListenAddr = old.cfg.Accounting.ListenAddr
+	// Access-Accept lifetime and auth-cache settings are also read by the
+	// lifecycle service, so they are site keys and stay as started.
+	cfg.AccessAccept = old.cfg.AccessAccept
+	cfg.AuthCache = old.cfg.AuthCache
 	if cfg.VLANID == 0 {
 		cfg.VLANID = radiusDefaultVLANID
 	}
@@ -184,10 +201,12 @@ func (s *Server) Start(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
+	s.running.Store(true)
 	return nil
 }
 
 func (s *Server) Stop(ctx context.Context) error {
+	s.running.Store(false)
 	if s.server == nil {
 		if s.accountingServer == nil {
 			return nil

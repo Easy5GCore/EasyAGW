@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -208,7 +209,7 @@ func createFailureCause(err error) string {
 	switch {
 	case errors.As(err, &gerr):
 		return CauseName(gerr.Cause)
-	case errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, context.DeadlineExceeded), strings.Contains(err.Error(), "timeout waiting for response"):
 		return "timeout"
 	case errors.Is(err, context.Canceled):
 		return "canceled"

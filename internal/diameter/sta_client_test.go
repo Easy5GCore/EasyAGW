@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/vectorcore/twag/internal/config"
+	"github.com/vectorcore/twag/internal/metrics"
 )
 
 func TestSTaClientConnectsAndAuthenticates(t *testing.T) {
@@ -1024,4 +1025,44 @@ func mustBytes(t *testing.T, s string) []byte {
 		t.Fatalf("decode hex: %v", err)
 	}
 	return raw
+}
+
+func TestSTaDERMetricsRecordedPerRequest(t *testing.T) {
+	addr, _, done := startCapturingSTaAAA(t, 2001)
+	client := NewSTaClient(testSTaConfig(addr), slog.New(slog.DiscardHandler))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := client.Start(ctx); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer client.Stop() //nolint:errcheck
+	okBefore := metrics.Default.Value("easyagw_sta_der_total", "ok")
+	histBefore := metrics.Default.HistogramCount("easyagw_sta_der_seconds")
+	authCtx, authCancel := context.WithTimeout(ctx, 3*time.Second)
+	defer authCancel()
+	if _, err := client.Authenticate(authCtx, STaAuthRequest{IMSI: "001010000000001", Realm: "ims.example", APN: "internet"}); err != nil {
+		t.Fatalf("Authenticate() error = %v", err)
+	}
+	<-done
+	if metrics.Default.Value("easyagw_sta_der_total", "ok") <= okBefore || metrics.Default.HistogramCount("easyagw_sta_der_seconds") <= histBefore {
+		t.Fatal("DER latency/result not recorded")
+	}
+}
+
+func TestSTaDERErrorCountedWhenPeerNotOpen(t *testing.T) {
+	client := NewSTaClient(testSTaConfig("127.0.0.1:1"), slog.New(slog.DiscardHandler))
+	before := metrics.Default.Value("easyagw_sta_der_total", "error")
+	if _, err := client.sendRequest(context.Background(), message{CommandCode: commandDER}); err == nil {
+		t.Fatal("expected error")
+	}
+	if metrics.Default.Value("easyagw_sta_der_total", "error") != before+1 {
+		t.Fatal("error not counted")
+	}
+	// a non-DER request on a closed peer must not count as a DER error
+	if _, err := client.sendRequest(context.Background(), message{CommandCode: 280}); err == nil {
+		t.Fatal("expected error")
+	}
+	if metrics.Default.Value("easyagw_sta_der_total", "error") != before+1 {
+		t.Fatal("non-DER request counted as DER")
+	}
 }

@@ -116,3 +116,23 @@ func captureStderr(t *testing.T) func() string {
 		return string(b)
 	}
 }
+
+func TestSetLevelChangesFileLevelAtRuntime(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "agw.log")
+	l, err := New(config.LoggingConfig{Level: "error", File: file}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close() //nolint:errcheck
+	l.Info("hidden-before")
+	l.SetLevel("info")
+	l.Info("visible-after")
+	l.SetLevel("bogus") // unknown values mean info
+	l.Info("still-visible")
+	b, _ := os.ReadFile(file)
+	if strings.Contains(string(b), "hidden-before") || !strings.Contains(string(b), "visible-after") || !strings.Contains(string(b), "still-visible") {
+		t.Fatalf("log content:\n%s", b)
+	}
+	var nilLogger *Logger
+	nilLogger.SetLevel("debug") // must not panic
+}

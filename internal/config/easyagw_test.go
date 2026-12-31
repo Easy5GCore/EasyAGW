@@ -2,6 +2,7 @@ package config
 
 import (
 	"net"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -149,7 +150,6 @@ ssids:
 `)
 	newCfg.Radius.Secret = "changed"
 	newCfg.Radius.VLANID = 99
-	newCfg.Radius.AccessAccept.SessionTimeoutSeconds = 100
 	newCfg.GTP.RemotePGWGTPCIP = "127.0.0.9"
 	newCfg.Logging.Level = "debug"
 	ch, err := Diff(oldCfg, newCfg)
@@ -157,7 +157,7 @@ ssids:
 		t.Fatal(err)
 	}
 	joined := strings.Join(ch.Live, ",")
-	for _, k := range []string{"radius.secret", "radius.vlan_id", "radius.access_accept.session_timeout_seconds", "ssids", "logging.level"} {
+	for _, k := range []string{"radius.secret", "radius.vlan_id", "ssids", "logging.level"} {
 		if !strings.Contains(joined, k) {
 			t.Errorf("live keys %v missing %s", ch.Live, k)
 		}
@@ -173,11 +173,24 @@ ssids:
 
 func TestIsLiveKey(t *testing.T) {
 	for k, want := range map[string]bool{
-		"radius.secret": true, "radius.clients": true, "ssids": true, "radius.access_accept.idle_timeout_seconds": true,
+		"radius.secret": true, "radius.clients": true, "ssids": true, "radius.access_accept.idle_timeout_seconds": false,
 		"radius.listen_addr": false, "gtp.apn": false, "access.interface": false, "ha.role_file": false, "access.dhcp.pcscf_option_120": true,
 	} {
 		if IsLiveKey(k) != want {
 			t.Errorf("IsLiveKey(%q) = %v, want %v", k, !want, want)
 		}
+	}
+}
+
+func TestEasyAGWExampleLoads(t *testing.T) {
+	cfg, err := Load(filepath.Join("..", "..", "examples", "easyagw.yaml"))
+	if err != nil {
+		t.Fatalf("Load(easyagw example) error = %v", err)
+	}
+	if cfg.AAA.STa.OriginHost != "agw-a.epc.mnc001.mcc001.3gppnetwork.org" || cfg.GTP.LocalGTPCIP != "203.0.113.52" {
+		t.Fatalf("per-node identity not derived: origin=%s gtpc=%s", cfg.AAA.STa.OriginHost, cfg.GTP.LocalGTPCIP)
+	}
+	if len(cfg.SSIDs) != 3 || len(cfg.Radius.Clients) != 2 || !cfg.Admin.Enabled || cfg.HA.InitialRole != RoleStandby {
+		t.Fatalf("example parsed wrong: %+v", cfg)
 	}
 }

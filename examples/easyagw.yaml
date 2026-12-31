@@ -1,0 +1,83 @@
+# EasyAGW example: the sections added on top of examples/twag.yaml.
+# All addresses are documentation addresses (RFC 5737) or 10.10.x examples.
+twag:
+  name: agw-a
+  realm: epc.mnc001.mcc001.3gppnetwork.org
+
+logging:
+  level: info
+  file: /var/log/easyagw/easyagw.log
+
+access:
+  interface: eth1
+  gateway_ip: 10.10.60.1          # virtual gateway, answered by whichever node is active
+  netmask: 255.255.255.0
+  dns: [10.10.0.53, 10.10.0.54]
+  dhcp:
+    enabled: true
+    lease_time_seconds: 600
+    # LIVE. Deliver the P-CSCF list of a native_ims session as DHCP option 120 (RFC 3361).
+    pcscf_option_120: false
+  arp_proxy: {enabled: true}
+  forwarding: {enabled: true}
+
+radius:
+  enabled: true
+  listen_addr: 0.0.0.0:1812
+  # LIVE. Used for any AP that has no entry in clients below.
+  secret: change-me-global
+  # LIVE. One shared secret per AP (single IP) or per AP subnet (CIDR). Most specific match wins.
+  clients:
+    - {name: ap-lobby, source: 192.0.2.10, secret: change-me-lobby}
+    - {name: ap-site-a, source: 192.0.2.0/24, secret: change-me-site-a}
+  allowed_source_subnets: [192.0.2.0/24]   # LIVE
+  vlan_id: 60                               # LIVE, default VLAN
+  accounting: {enabled: true, listen_addr: 0.0.0.0:1813}
+  dynamic_authorization: {default_port: 3799}
+
+# LIVE. SSID policy: the SSID is taken from Called-Station-Id ("AA-BB-CC-DD-EE-FF:Hotspot").
+# wifi_mode:
+#   internet_via_epdg  internet on the Wi-Fi pool APN; VoWiFi goes through the ePDG
+#   native_ims         IMS APN over S2a, Create Session carries a PCO asking for P-CSCF and DNS
+ssids:
+  - {ssid: Hotspot,  apn: wifi, wifi_mode: internet_via_epdg, vlan_id: 60}
+  - {ssid: IMS-WiFi, apn: ims,  wifi_mode: native_ims}
+  - {ssid: "*",      apn: wifi, wifi_mode: internet_via_epdg}   # fallback
+
+aaa:
+  sta:
+    # origin_host defaults to <ha.node_name>.<twag.realm>, so each node has its own.
+    origin_realm: epc.mnc001.mcc001.3gppnetwork.org
+    destination_realm: epc.mnc001.mcc001.3gppnetwork.org
+    peer_addr: 203.0.113.11:3868
+
+subscriber:
+  default_apn: wifi
+  default_realm: ims.mnc001.mcc001.3gppnetwork.org
+
+gtp:
+  # local_gtpc_ip / local_gtpu_ip default to ha.node_loopback (one GTP peer per node).
+  remote_pgw_gtpc_ip: 198.51.100.37
+  remote_pgw_gtpu_ip: 198.51.100.37
+  apn: wifi                       # fallback only; the SSID policy APN wins
+  kernel_interface: gtp0
+
+routing:
+  enable_ip_forwarding: true
+  disable_rp_filter: true
+  policy_routing: true
+  policy_table: 210
+
+# Admin API and /metrics. Loopback unless allow_non_loopback is set.
+admin:
+  enabled: true
+  listen_addr: 127.0.0.1:8085
+  token_file: /etc/easyagw/admin.token
+
+# SITE keys (restart): per-node identity and the role input.
+ha:
+  node_name: agw-a
+  node_loopback: 203.0.113.52
+  role_file: /run/easyagw/role     # "active" or "standby"; changes are picked up within 1 s
+  initial_role: standby
+  gratuitous_arp_count: 3

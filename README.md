@@ -34,7 +34,7 @@ bin/easyagw -version
 
 ## Configuration
 
-A complete example is in [examples/twag.yaml](examples/twag.yaml); new EasyAGW sections are in [examples/easyagw.yaml](examples/easyagw.yaml). All addresses in the examples are documentation addresses (RFC 5737).
+The EasyAGW example with every new section is [examples/easyagw.yaml](examples/easyagw.yaml); the upstream example is [examples/twag.yaml](examples/twag.yaml). All addresses in the examples are documentation addresses (RFC 5737).
 
 | Section | Purpose |
 | --- | --- |
@@ -54,7 +54,7 @@ Each SSID has a mode:
 
 ## Admin API and metrics
 
-Loopback by default (`127.0.0.1:8085`), bearer token read from a file. `GET /api/v1/status`, `/sessions`, `/aps`, `/events`, `/health`, `GET|PUT /api/v1/config`, `POST /api/v1/config/validate`, `POST /api/v1/sessions/{imsi}/release`, `POST /api/v1/sessions/mac/{mac}/disconnect`, and Prometheus `GET /metrics`. See `examples/easyagw.yaml`.
+Loopback by default (`127.0.0.1:8085`), bearer token read from a file. `GET /api/v1/status`, `/sessions`, `/aps`, `/events`, `/health`, `GET|PUT /api/v1/config`, `POST /api/v1/config/validate`, `GET /api/v1/ha`, `POST /api/v1/ha/role`, `POST /api/v1/sessions/{imsi}/release`, `POST /api/v1/sessions/{mac}/disconnect`, and Prometheus `GET /metrics`. All keys, which are live (SIGHUP or API) and which need a restart are documented in `examples/easyagw.yaml`.
 
 ## High availability
 

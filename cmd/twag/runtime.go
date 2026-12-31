@@ -1,0 +1,260 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/vectorcore/twag/internal/accessside"
+	"github.com/vectorcore/twag/internal/admin"
+	"github.com/vectorcore/twag/internal/buildinfo"
+	"github.com/vectorcore/twag/internal/config"
+	"github.com/vectorcore/twag/internal/diameter"
+	"github.com/vectorcore/twag/internal/events"
+	"github.com/vectorcore/twag/internal/gtp"
+	"github.com/vectorcore/twag/internal/ha"
+	"github.com/vectorcore/twag/internal/lifecycle"
+	"github.com/vectorcore/twag/internal/metrics"
+	"github.com/vectorcore/twag/internal/pgw"
+	radiusserver "github.com/vectorcore/twag/internal/radius"
+	"github.com/vectorcore/twag/internal/session"
+	"github.com/vectorcore/twag/internal/userplane"
+	"github.com/vishvananda/netlink"
+)
+
+// runtime owns the role-dependent part of the daemon: the RADIUS listeners
+// and the access side (DHCP, ARP proxy, forwarding) run only on the active node.
+type runtime struct {
+	cfg      *config.Config
+	log      *slog.Logger
+	radius   *radiusserver.Server
+	access   *accessside.Manager
+	lc       *lifecycle.Service
+	sessions *session.Manager
+
+	mu     sync.Mutex
+	active bool
+	start  time.Time
+}
+
+func newRuntime(cfg *config.Config, log *slog.Logger, r *radiusserver.Server, a *accessside.Manager, lc *lifecycle.Service, sm *session.Manager) *runtime {
+	return &runtime{cfg: cfg, log: log, radius: r, access: a, lc: lc, sessions: sm, start: time.Now()}
+}
+
+func (r *runtime) isActive() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.active
+}
+
+// reconcile makes the running listeners match the wanted role. It is
+// idempotent and is retried periodically after a failure.
+func (r *runtime) reconcile(ctx context.Context, role string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch {
+	case role == config.RoleActive && !r.active:
+		return r.activateLocked(ctx)
+	case role == config.RoleStandby && r.active:
+		r.deactivateLocked(ctx)
+	}
+	return nil
+}
+
+func (r *runtime) activateLocked(ctx context.Context) error {
+	r.log.Info("activating: starting access side and RADIUS listeners")
+	if err := r.access.Start(ctx); err != nil {
+		return fmt.Errorf("start access side: %w", err)
+	}
+	if err := r.radius.Start(ctx); err != nil {
+		_ = r.access.Stop()
+		return fmt.Errorf("start RADIUS: %w", err)
+	}
+	r.active = true
+	// Tell the AP VLAN that the virtual gateway moved to this node.
+	if err := r.access.AnnounceGateway(r.cfg.HA.GratuitousARPCount); err != nil {
+		r.log.Warn("gratuitous ARP failed", "error", err)
+	}
+	events.Default.Add(events.Event{Type: events.TypeHA, Result: "active", Detail: "listeners started"})
+	return nil
+}
+
+func (r *runtime) deactivate(ctx context.Context) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.deactivateLocked(ctx)
+}
+
+func (r *runtime) deactivateLocked(ctx context.Context) {
+	if !r.active {
+		return
+	}
+	r.log.Info("deactivating: stopping RADIUS listeners and access side")
+	if err := r.radius.Stop(ctx); err != nil {
+		r.log.Warn("stop RADIUS failed", "error", err)
+	}
+	// Sessions of a node that is no longer active are released at the PGW.
+	if err := r.lc.Shutdown(ctx); err != nil {
+		r.log.Warn("release sessions on demotion incomplete", "error", err)
+	}
+	if err := r.access.Stop(); err != nil {
+		r.log.Warn("stop access side failed", "error", err)
+	}
+	r.active = false
+	events.Default.Add(events.Event{Type: events.TypeHA, Result: "standby", Detail: "listeners stopped"})
+}
+
+func (r *runtime) adminDeps(cfg *config.Config, cm *admin.ConfigManager, hm *ha.Manager, sta *diameter.STaDiameterClient, pgwc pgw.Client,
+	authz *radiusserver.DynamicAuthorizer, up userplane.UserPlane, lc *lifecycle.Service, rs *radiusserver.Server, log *slog.Logger) admin.Deps {
+	return admin.Deps{
+		Started: r.start, NodeName: cfg.HA.NodeName, Realm: cfg.TWAG.Realm, TokenFile: cfg.Admin.TokenFile,
+		Role:     hm.Info,
+		SetRole:  func(role string) error { return hm.Set(role, "api") },
+		Sessions: r.sessions.List,
+		APs:      rs.Registry().Snapshot,
+		STa:      sta.Status, STaOrigin: cfg.AAA.STa.OriginHost,
+		S2a:          func() admin.S2aInfo { return s2aInfo(cfg, pgwc) },
+		GTPInterface: cfg.GTP.KernelInterface, GTPUp: func() bool { return linkUp(cfg.GTP.KernelInterface) },
+		Listeners: func() admin.Listeners {
+			a, c := rs.ListenAddrs()
+			on := r.isActive()
+			return admin.Listeners{RadiusAuth: a, RadiusAcct: c, AuthBound: rs.Running(), AcctBound: rs.Running() && cfg.Radius.Accounting.Enabled,
+				DHCP: on && cfg.Access.DHCP.Enabled, ARPProxy: on && cfg.Access.ARPProxy.Enabled}
+		},
+		Release: func(ctx context.Context, imsi, mac string) (admin.ReleaseResult, error) {
+			return releaseSession(ctx, r.sessions, lc, authz, imsi, mac)
+		},
+		Config: cm, Log: log,
+	}
+}
+
+func s2aInfo(cfg *config.Config, c pgw.Client) admin.S2aInfo {
+	info := admin.S2aInfo{LocalIP: cfg.GTP.LocalGTPCIP, PeerIP: cfg.GTP.RemotePGWGTPCIP, Echo: string(gtp.PeerHealthUnknown)}
+	if h, ok := c.(interface{ PeerHealth() gtp.PeerHealthStatus }); ok {
+		st := h.PeerHealth()
+		info.Echo, info.Failures = string(st.Health), st.ConsecutiveFailures
+		if !st.LastSuccess.IsZero() {
+			info.LastSuccess = st.LastSuccess.UTC().Format(time.RFC3339)
+		}
+		info.LatencyMS = float64(st.LastLatency.Microseconds()) / 1000
+	}
+	return info
+}
+
+func linkUp(name string) bool {
+	l, err := netlink.LinkByName(name)
+	if err != nil {
+		return false
+	}
+	return l.Attrs().Flags&net.FlagUp != 0
+}
+
+// releaseSession implements the operator release: delete the S2a session,
+// then send a Disconnect-Request to the AP. Lookup is by IMSI or MAC.
+func releaseSession(ctx context.Context, sm *session.Manager, lc *lifecycle.Service, authz *radiusserver.DynamicAuthorizer, imsi, mac string) (admin.ReleaseResult, error) {
+	var sess *session.Session
+	var ok bool
+	if imsi != "" {
+		sess, ok = sm.LookupByIMSI(imsi)
+	} else {
+		sess, ok = sm.LookupByMAC(mac)
+	}
+	if !ok || sess == nil {
+		return admin.ReleaseResult{}, admin.ErrNotFound
+	}
+	res := admin.ReleaseResult{SessionID: sess.ID, IMSI: sess.IMSI, MAC: sess.MACAddress, S2aDelete: "ok", DM: "skipped"}
+	// Without this the DHCP/accounting recovery path would rebuild the session at once.
+	sm.DeleteAuthCache(sess.MACAddress, sess.IMSI, sess.APN)
+	tomb := tombstoneFromSession(sess)
+	_, derr := lc.Detach(ctx, lifecycle.DetachRequest{SessionID: sess.ID})
+	if derr != nil {
+		res.S2aDelete = "error: " + derr.Error()
+	}
+	res.DM = dmResult(authz.Disconnect(ctx, tomb), tomb.NASIP)
+	return res, derr
+}
+
+func tombstoneFromSession(s *session.Session) *session.RecoveryTombstone {
+	t := &session.RecoveryTombstone{
+		IMSI: s.IMSI, APN: s.APN, OldSubscriberIP: s.SubscriberIP, OldSessionID: s.ID, OriginalUsername: s.Username,
+		EAPIdentity: s.EAPIdentity, NASIP: s.NASIP, NASIdentifier: s.NASIdentifier, AcctSessionID: s.AcctSessionID,
+		CallingStationID: s.CallingStationID, CalledStationID: s.CalledStationID, Class: s.RadiusClass, Reason: "operator release",
+	}
+	if hw, err := net.ParseMAC(s.MACAddress); err == nil {
+		t.MAC = hw
+	}
+	return t
+}
+
+func dmResult(err error, nasIP string) string {
+	switch {
+	case err == nil:
+		return "ack"
+	case net.ParseIP(nasIP) == nil:
+		return "skipped: no NAS address"
+	case strings.Contains(err.Error(), "NAK"):
+		return "nak"
+	case errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "timed out") || strings.Contains(err.Error(), "i/o timeout"):
+		return "timeout"
+	default:
+		return "error: " + err.Error()
+	}
+}
+
+// registerMetrics wires the scrape-time gauges.
+func registerMetrics(sm *session.Manager, sta *diameter.STaDiameterClient, pgwc pgw.Client) {
+	metrics.BuildInfo.Set(1, buildinfo.Version, buildinfo.Commit)
+	metrics.Default.NewGaugeFunc("easyagw_sessions", "Sessions by state.", func() []metrics.Sample {
+		counts := map[string]float64{}
+		for _, s := range sm.List() {
+			counts[string(s.State)]++
+		}
+		out := make([]metrics.Sample, 0, len(counts))
+		for st, n := range counts {
+			out = append(out, metrics.Sample{Labels: map[string]string{"state": st}, Value: n})
+		}
+		return out
+	})
+	metrics.Default.NewGaugeFunc("easyagw_sessions_active_by_wifi_mode", "Active sessions by Wi-Fi mode.", func() []metrics.Sample {
+		counts := map[string]float64{}
+		for _, s := range sm.List() {
+			if s.State == session.Active {
+				counts[s.WiFiMode]++
+			}
+		}
+		out := make([]metrics.Sample, 0, len(counts))
+		for m, n := range counts {
+			out = append(out, metrics.Sample{Labels: map[string]string{"wifi_mode": m}, Value: n})
+		}
+		return out
+	})
+	metrics.Default.NewGaugeFunc("easyagw_sta_up", "1 when the Diameter STa peer connection is open.", func() []metrics.Sample {
+		v := 0.0
+		if sta.Status().State == "open" {
+			v = 1
+		}
+		return []metrics.Sample{{Value: v}}
+	})
+	metrics.Default.NewGaugeFunc("easyagw_gtp_echo_up", "1 when the S2a GTP-C peer is healthy (echo), 0 when unhealthy, -1 unknown.", func() []metrics.Sample {
+		v := -1.0
+		if h, ok := pgwc.(interface{ PeerHealth() gtp.PeerHealthStatus }); ok {
+			switch h.PeerHealth().Health {
+			case gtp.PeerHealthHealthy:
+				v = 1
+			case gtp.PeerHealthUnhealthy:
+				v = 0
+			}
+		}
+		return []metrics.Sample{{Value: v}}
+	})
+	metrics.Default.NewGaugeFunc("easyagw_uptime_seconds", "Seconds since the daemon started.", func() []metrics.Sample {
+		return []metrics.Sample{{Value: time.Since(processStart).Seconds()}}
+	})
+}
+
+var processStart = time.Now()

@@ -15,12 +15,15 @@ import (
 	"github.com/vectorcore/twag/internal/aaa"
 	"github.com/vectorcore/twag/internal/access"
 	"github.com/vectorcore/twag/internal/accessside"
+	"github.com/vectorcore/twag/internal/admin"
 	"github.com/vectorcore/twag/internal/buildinfo"
 	"github.com/vectorcore/twag/internal/config"
 	"github.com/vectorcore/twag/internal/diameter"
 	"github.com/vectorcore/twag/internal/gtpu"
+	"github.com/vectorcore/twag/internal/ha"
 	"github.com/vectorcore/twag/internal/lifecycle"
 	"github.com/vectorcore/twag/internal/logging"
+	"github.com/vectorcore/twag/internal/metrics"
 	"github.com/vectorcore/twag/internal/pgw"
 	radiusserver "github.com/vectorcore/twag/internal/radius"
 	"github.com/vectorcore/twag/internal/routing"
@@ -54,6 +57,7 @@ func main() {
 		fmt.Printf("config valid: %s\n", cfgPath)
 		return
 	}
+	cfg.Admin.ConfigPath = cfgPath
 
 	log, err := logging.New(cfg.Logging, debug)
 	if err != nil {
@@ -62,13 +66,14 @@ func main() {
 	}
 	defer log.Close() //nolint:errcheck
 
-	if err := run(cfg, log.Logger); err != nil {
+	if err := run(cfg, log); err != nil {
 		log.Error("TWAG failed", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(cfg *config.Config, log *slog.Logger) error {
+func run(cfg *config.Config, logger *logging.Logger) error {
+	log := logger.Logger
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
@@ -126,7 +131,8 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		lifecycleSvc.HandlePGWInitiatedDelete(ctx, gtpcTEID)
 	})
 	lifecycleSvc.SetUserPlane(userPlane)
-	lifecycleSvc.SetDynamicAuthorizer(radiusserver.NewDynamicAuthorizer(cfg.Recovery.RadiusDisconnect, log))
+	authorizer := radiusserver.NewDynamicAuthorizer(cfg.Recovery.RadiusDisconnect, log)
+	lifecycleSvc.SetDynamicAuthorizer(authorizer)
 	userPlane.SetErrorIndicationHandler(func(ctx context.Context, ind gtpu.ErrorIndication) {
 		if err := lifecycleSvc.HandleGTPUErrorIndication(ctx, ind); err != nil {
 			log.Warn("GTP-U Error Indication cleanup failed", "error", err)
@@ -179,18 +185,73 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		probeCancel()
 	}
 	userPlane.StartUserEchoWatchdog(ctx)
-	if err := accessSide.Start(ctx); err != nil {
-		return err
-	}
-	if err := radiusSrv.Start(ctx); err != nil {
-		return err
+
+	authorizer.SetSecretResolver(radiusSrv.SecretFor)
+	lifecycleSvc.SetPolicyResolver(radiusSrv.ResolvePolicy)
+	radiusSrv.SetSSIDPolicy(cfg.SSIDs)
+
+	rt := newRuntime(cfg, log, radiusSrv, accessSide, lifecycleSvc, sessionMgr)
+	haMgr := ha.New(cfg.HA.InitialRole, cfg.HA.RoleFile, log)
+	haMgr.OnChange(func(_, _ string) { rt.reconcile(ctx, haMgr.Role()) })
+
+	cfgMgr := admin.NewConfigManager(cfg.Admin.ConfigPath, cfg, func(next *config.Config) error {
+		radiusSrv.Reload(next.Radius, next.Subscriber, next.SSIDs)
+		accessSide.SetPCSCFOption120(next.Access.DHCP.PCSCFOption120)
+		logger.SetLevel(next.Logging.Level)
+		log.Info("live configuration applied")
+		return nil
+	})
+
+	registerMetrics(sessionMgr, staClient, pgwClient)
+	if cfg.Admin.Enabled {
+		adminSrv := admin.New(cfg.Admin.ListenAddr, rt.adminDeps(cfg, cfgMgr, haMgr, staClient, pgwClient, authorizer, userPlane, lifecycleSvc, radiusSrv, log))
+		if err := adminSrv.Start(); err != nil {
+			return err
+		}
+		defer func() {
+			sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer scancel()
+			_ = adminSrv.Stop(sctx)
+		}()
 	}
 
-	<-ctx.Done()
+	if err := rt.reconcile(ctx, haMgr.Role()); err != nil {
+		return err
+	}
+	go haMgr.Run(ctx, time.Second)
+
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+	retry := time.NewTicker(5 * time.Second)
+	defer retry.Stop()
+loop:
+	for {
+		select {
+		case <-ctx.Done():
+			break loop
+		case <-hup:
+			plan, err := cfgMgr.Reload()
+			if err != nil {
+				metrics.ConfigReloadTotal.Inc("sighup", "error")
+				log.Warn("SIGHUP configuration reload failed; keeping running configuration", "error", err)
+				continue
+			}
+			metrics.ConfigReloadTotal.Inc("sighup", "ok")
+			log.Info("SIGHUP configuration reloaded", "live_changed", plan.Live, "restart_required", plan.RestartRequired)
+		case <-retry.C:
+			// retry a failed promotion/demotion
+			if err := rt.reconcile(ctx, haMgr.Role()); err != nil {
+				log.Warn("role reconcile failed", "error", err)
+			}
+		}
+	}
+
 	log.Info("TWAG shutting down", "reason", ctx.Err().Error())
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer shutdownCancel()
-	if err := stopRuntime(shutdownCtx, log, lifecycleSvc, radiusSrv, accessSide, userPlane, pgwClient, provider, accessDriver); err != nil {
+	rt.deactivate(shutdownCtx)
+	if err := stopRuntime(shutdownCtx, log, lifecycleSvc, radiusSrv, accessSide, userPlane, pgwClient, provider, accessDriver, rt.isActive()); err != nil {
 		log.Warn("TWAG shutdown incomplete", "error", err)
 		if errors.Is(err, context.DeadlineExceeded) {
 			_ = pprof.Lookup("goroutine").WriteTo(os.Stderr, 2)
@@ -201,7 +262,7 @@ func run(cfg *config.Config, log *slog.Logger) error {
 	return nil
 }
 
-func stopRuntime(ctx context.Context, log *slog.Logger, lifecycleSvc *lifecycle.Service, radiusSrv *radiusserver.Server, accessSide *accessside.Manager, userPlane userplane.UserPlane, pgwClient pgw.Client, provider aaa.Provider, accessDriver access.Driver) error {
+func stopRuntime(ctx context.Context, log *slog.Logger, lifecycleSvc *lifecycle.Service, radiusSrv *radiusserver.Server, accessSide *accessside.Manager, userPlane userplane.UserPlane, pgwClient pgw.Client, provider aaa.Provider, accessDriver access.Driver, listenersWereActive bool) error {
 	var errs []error
 	stop := func(name string, fn func(context.Context) error) {
 		if ctx.Err() != nil {
@@ -226,8 +287,10 @@ func stopRuntime(ctx context.Context, log *slog.Logger, lifecycleSvc *lifecycle.
 		}
 	}
 	stop("sessions", func(ctx context.Context) error { return lifecycleSvc.Shutdown(ctx) })
-	stop("radius", func(ctx context.Context) error { return radiusSrv.Stop(ctx) })
-	stop("accessside", func(context.Context) error { return accessSide.Stop() })
+	if listenersWereActive {
+		stop("radius", func(ctx context.Context) error { return radiusSrv.Stop(ctx) })
+		stop("accessside", func(context.Context) error { return accessSide.Stop() })
+	}
 	stop("userplane", func(context.Context) error { return userPlane.Stop() })
 	stop("pgw", func(context.Context) error { return pgwClient.Close() })
 	stop("aaa", func(context.Context) error { return provider.Stop() })
