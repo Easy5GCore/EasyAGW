@@ -2,8 +2,10 @@ package accessside
 
 import (
 	"encoding/binary"
+	"errors"
 	"log/slog"
 	"net"
+	"time"
 
 	"github.com/vectorcore/twag/internal/config"
 	"github.com/vectorcore/twag/internal/session"
@@ -39,6 +41,50 @@ func (p *ARPProxy) Start() error {
 		}
 	})
 	p.log.Info("ARP proxy started", "interface", p.cfg.Interface, "gateway_ip", p.cfg.GatewayIP)
+	return nil
+}
+
+// buildGratuitousARP builds a broadcast gratuitous ARP request announcing
+// gateway at srcMAC (sender IP = target IP, target MAC zero).
+func buildGratuitousARP(srcMAC net.HardwareAddr, gateway net.IP) []byte {
+	frame := make([]byte, 42)
+	for i := 0; i < 6; i++ {
+		frame[i] = 0xff
+	}
+	copy(frame[6:12], srcMAC)
+	binary.BigEndian.PutUint16(frame[12:14], etherTypeARP)
+	arp := frame[14:42]
+	binary.BigEndian.PutUint16(arp[0:2], 1)
+	binary.BigEndian.PutUint16(arp[2:4], etherTypeIPv4)
+	arp[4] = 6
+	arp[5] = 4
+	binary.BigEndian.PutUint16(arp[6:8], 1)
+	copy(arp[8:14], srcMAC)
+	copy(arp[14:18], gateway.To4())
+	copy(arp[24:28], gateway.To4())
+	return frame
+}
+
+// AnnounceGateway sends count gratuitous ARPs for the virtual gateway so the
+// APs and clients learn this node's MAC after a promotion.
+func (p *ARPProxy) AnnounceGateway(count int) error {
+	if p.conn == nil {
+		return errors.New("ARP proxy is not running")
+	}
+	gateway := net.ParseIP(p.cfg.GatewayIP).To4()
+	if gateway == nil {
+		return errors.New("access.gateway_ip is not an IPv4 address")
+	}
+	frame := buildGratuitousARP(p.ifaceMAC, gateway)
+	for i := 0; i < count; i++ {
+		if err := p.conn.WriteFrame(frame, net.HardwareAddr{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}); err != nil {
+			return err
+		}
+		if i+1 < count {
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	p.log.Info("gratuitous ARP sent for virtual gateway", "gateway_ip", gateway.String(), "count", count, "interface", p.cfg.Interface)
 	return nil
 }
 

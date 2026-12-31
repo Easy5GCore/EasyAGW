@@ -40,6 +40,10 @@ type Session struct {
 	MACAddress         string    `json:"mac,omitempty"`
 	APN                string    `json:"apn,omitempty"`
 	Realm              string    `json:"realm,omitempty"`
+	SSID               string    `json:"ssid,omitempty"`
+	WiFiMode           string    `json:"wifi_mode,omitempty"`
+	PCSCF              []string  `json:"pcscf,omitempty"`
+	PCODNS             []string  `json:"pco_dns,omitempty"`
 	Username           string    `json:"username,omitempty"`
 	EAPIdentity        string    `json:"eap_identity,omitempty"`
 	CallingStationID   string    `json:"calling_station_id,omitempty"`

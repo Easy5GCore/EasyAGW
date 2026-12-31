@@ -368,3 +368,17 @@ func (c *Change) add(key string) {
 		c.RestartRequired = append(c.RestartRequired, key)
 	}
 }
+
+// AccountingSecretFor is SecretFor for the accounting listener: a matching
+// client's secret, else radius.accounting.secret, else radius.secret.
+func (r RadiusConfig) AccountingSecretFor(ip net.IP) string {
+	for _, cl := range r.Clients {
+		if n, err := ParseClientSource(cl.Source); err == nil && n.Contains(ip) {
+			return r.SecretFor(ip)
+		}
+	}
+	if r.Accounting.Secret != "" {
+		return r.Accounting.Secret
+	}
+	return r.Secret
+}

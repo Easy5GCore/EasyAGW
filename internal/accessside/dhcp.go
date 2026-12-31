@@ -6,9 +6,11 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/vectorcore/twag/internal/config"
+	"github.com/vectorcore/twag/internal/metrics"
 	"github.com/vectorcore/twag/internal/session"
 )
 
@@ -29,6 +31,7 @@ const (
 	optMessageType      = 53
 	optServerIdentifier = 54
 	optRenewalTime      = 58
+	optSIPServers       = 120 // RFC 3361
 	optRebindingTime    = 59
 	optEnd              = 255
 )
@@ -47,6 +50,7 @@ type DHCPServer struct {
 	authCacheHandler AuthCacheRecoveryHandler
 	recoveryMu       sync.Mutex
 	recoveryAttempts map[string]time.Time
+	pcscf120         atomic.Bool
 }
 
 type RecoveryAttachHandler func(context.Context, *session.RecoveryTombstone)
@@ -60,8 +64,14 @@ type Lease struct {
 }
 
 func NewDHCPServer(cfg config.DHCPConfig, sessions *session.Manager, log *slog.Logger) *DHCPServer {
-	return &DHCPServer{cfg: cfg, sessions: sessions, log: log, leases: make(map[string]Lease), recoveryAttempts: make(map[string]time.Time)}
+	s := &DHCPServer{cfg: cfg, sessions: sessions, log: log, leases: make(map[string]Lease), recoveryAttempts: make(map[string]time.Time)}
+	s.pcscf120.Store(cfg.PCSCFOption120)
+	return s
 }
+
+// SetPCSCFOption120 turns DHCP option 120 (SIP servers, RFC 3361) delivery of
+// the session's P-CSCF addresses on or off (live).
+func (s *DHCPServer) SetPCSCFOption120(on bool) { s.pcscf120.Store(on) }
 
 func (s *DHCPServer) SetRecoveryAttachHandler(handler RecoveryAttachHandler) {
 	s.recoveryHandler = handler
@@ -124,6 +134,7 @@ func (s *DHCPServer) HandleFrame(frame []byte) []byte {
 	}
 	switch p.MessageType {
 	case dhcpDiscover:
+		metrics.DHCPTotal.Inc("discover")
 		s.log.Info("DHCP Discover received", attrs...)
 		if !authorized {
 			if tombstone, ok := s.sessions.LookupRecoveryByMACAddr(p.ClientMAC); ok {
@@ -138,13 +149,16 @@ func (s *DHCPServer) HandleFrame(frame []byte) []byte {
 				return nil
 			}
 			s.triggerAuthCacheRecovery(p.ClientMAC)
+			metrics.DHCPTotal.Inc("ignored")
 			s.log.Info("DHCP ignored unauthorized client", "mac", p.ClientMAC.String())
 			return nil
 		}
 		reply := s.buildReply(p, sess, dhcpOffer)
+		metrics.DHCPTotal.Inc("offer")
 		s.log.Info("DHCP Offer sent", "mac", p.ClientMAC.String(), "offered_ip", sess.SubscriberIP.String(), "router", s.cfg.Router, "dns", s.cfg.DNS, "lease_time", s.cfg.LeaseTimeSeconds)
 		return reply
 	case dhcpRequest:
+		metrics.DHCPTotal.Inc("request")
 		attrs = append(attrs, "requested_ip", ipString(p.RequestedIP), "server_identifier", ipString(p.ServerIdentifier))
 		s.log.Info("DHCP Request received", attrs...)
 		if !authorized {
@@ -163,19 +177,23 @@ func (s *DHCPServer) HandleFrame(frame []byte) []byte {
 					"action", action,
 				)
 				if action == "nak" {
+					metrics.DHCPTotal.Inc("nak")
 					return s.buildNAK(p)
 				}
 				return nil
 			}
 			s.triggerAuthCacheRecovery(p.ClientMAC)
+			metrics.DHCPTotal.Inc("ignored")
 			s.log.Info("DHCP ignored unauthorized client", "mac", p.ClientMAC.String())
 			return nil
 		}
 		requested := firstIP(p.RequestedIP, p.ClientIP)
 		if requested != nil && !requested.Equal(sess.SubscriberIP) {
+			metrics.DHCPTotal.Inc("nak")
 			return s.buildNAK(p)
 		}
 		reply := s.buildReply(p, sess, dhcpAck)
+		metrics.DHCPTotal.Inc("ack")
 		s.leases[p.ClientMAC.String()] = Lease{
 			SessionID:    sess.ID,
 			IMSI:         sess.IMSI,
@@ -257,7 +275,22 @@ func (s *DHCPServer) buildReply(req dhcpPacket, sess *session.Session, msgType b
 		{optRenewalTime, u32(s.cfg.RenewalTimeSeconds)},
 		{optRebindingTime, u32(s.cfg.RebindingTimeSeconds)},
 	}
+	if s.pcscf120.Load() {
+		if sip := sipServersOption(sess.PCSCF); sip != nil {
+			opts = append(opts, dhcpOption{optSIPServers, sip})
+		}
+	}
 	return buildDHCPFrame(req, s.ifaceMAC, net.ParseIP(s.cfg.ServerIdentifier), sess.SubscriberIP.To4(), net.IPv4bcast, opts)
+}
+
+// sipServersOption encodes RFC 3361 option 120 with encoding 1 (IPv4
+// addresses). It returns nil when there is no usable IPv4 address.
+func sipServersOption(pcscf []string) []byte {
+	addrs := ipListBytes(pcscf)
+	if len(addrs) == 0 {
+		return nil
+	}
+	return append([]byte{1}, addrs...)
 }
 
 func (s *DHCPServer) buildNAK(req dhcpPacket) []byte {

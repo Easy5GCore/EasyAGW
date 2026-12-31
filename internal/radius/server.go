@@ -10,10 +10,12 @@ import (
 	"log/slog"
 	"net"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/vectorcore/twag/internal/config"
 	"github.com/vectorcore/twag/internal/lifecycle"
+	"github.com/vectorcore/twag/internal/metrics"
 	radiustransport "layeh.com/radius"
 	"layeh.com/radius/rfc2865"
 	"layeh.com/radius/rfc2866"
@@ -32,27 +34,82 @@ type AccountingService interface {
 	HandleAccounting(ctx context.Context, req lifecycle.AccountingRequest) error
 }
 
+type liveState struct {
+	cfg     config.RadiusConfig
+	sub     config.SubscriberConfig
+	ssids   []config.SSIDPolicy
+	allowed []*net.IPNet
+}
+
 type Server struct {
-	cfg              config.RadiusConfig
-	sub              config.SubscriberConfig
+	state            atomic.Pointer[liveState]
 	eap              EAPService
 	accounting       AccountingService
 	log              *slog.Logger
 	server           *radiustransport.PacketServer
 	accountingServer *radiustransport.PacketServer
-	allowedSources   []*net.IPNet
 	registry         *APRegistry
+}
+
+func (s *Server) lv() *liveState { return s.state.Load() }
+
+// SetSSIDPolicy installs the SSID policy table (live).
+func (s *Server) SetSSIDPolicy(ssids []config.SSIDPolicy) {
+	cur := *s.lv()
+	cur.ssids = append([]config.SSIDPolicy(nil), ssids...)
+	s.state.Store(&cur)
+}
+
+// Reload applies the live RADIUS keys (secrets, clients, allowed sources,
+// VLAN, Access-Accept lifetime, SSID policy). Listener addresses and enable
+// flags are site keys and keep their running values.
+func (s *Server) Reload(cfg config.RadiusConfig, sub config.SubscriberConfig, ssids []config.SSIDPolicy) {
+	old := s.lv()
+	cfg.Enabled = old.cfg.Enabled
+	cfg.ListenAddr = old.cfg.ListenAddr
+	cfg.Accounting.Enabled = old.cfg.Accounting.Enabled
+	cfg.Accounting.ListenAddr = old.cfg.Accounting.ListenAddr
+	if cfg.VLANID == 0 {
+		cfg.VLANID = radiusDefaultVLANID
+	}
+	s.state.Store(&liveState{cfg: cfg, sub: sub, ssids: append([]config.SSIDPolicy(nil), ssids...), allowed: parseAllowedSources(cfg.AllowedSourceSubnets, s.log)})
+}
+
+// secretSource resolves the shared secret per client (AP) at packet time so
+// secret changes apply live.
+type secretSource struct {
+	s    *Server
+	acct bool
+}
+
+func (ss secretSource) RADIUSSecret(_ context.Context, remote net.Addr) ([]byte, error) {
+	ip := net.ParseIP(radiusSourceIP(remote))
+	if ip == nil {
+		return nil, fmt.Errorf("radius: no source address")
+	}
+	cfg := ss.s.lv().cfg
+	var secret string
+	if ss.acct {
+		secret = cfg.AccountingSecretFor(ip)
+	} else {
+		secret = cfg.SecretFor(ip)
+	}
+	if secret == "" {
+		return nil, fmt.Errorf("radius: no shared secret for %s", ip)
+	}
+	return []byte(secret), nil
 }
 
 func New(cfg config.RadiusConfig, sub config.SubscriberConfig, eap EAPService, logger *slog.Logger) *Server {
 	if cfg.VLANID == 0 {
 		cfg.VLANID = radiusDefaultVLANID
 	}
-	s := &Server{cfg: cfg, sub: sub, eap: eap, log: logger, registry: NewAPRegistry(logger)}
+	s := &Server{eap: eap, log: logger, registry: NewAPRegistry(logger)}
+	s.state.Store(&liveState{cfg: cfg, sub: sub, allowed: parseAllowedSources(cfg.AllowedSourceSubnets, logger)})
 	if accounting, ok := eap.(AccountingService); ok {
 		s.accounting = accounting
 	}
-	s.allowedSources = parseAllowedSources(cfg.AllowedSourceSubnets, logger)
+	s.lv().allowed = parseAllowedSources(cfg.AllowedSourceSubnets, logger)
 	return s
 }
 
@@ -60,21 +117,21 @@ func (s *Server) Start(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !s.cfg.Enabled {
+	if !s.lv().cfg.Enabled {
 		return nil
 	}
 	if s.eap == nil {
 		return fmt.Errorf("radius eap service is required")
 	}
-	if s.cfg.Secret == "" {
+	if s.lv().cfg.Secret == "" && len(s.lv().cfg.Clients) == 0 {
 		return fmt.Errorf("radius secret is required")
 	}
-	if len(s.allowedSources) == 0 {
+	if len(s.lv().allowed) == 0 {
 		s.log.Warn("RADIUS allowed_source_subnets is empty; accepting RADIUS from any source", "severity", "warning")
 	}
 	s.server = &radiustransport.PacketServer{
-		Addr:         s.cfg.ListenAddr,
-		SecretSource: radiustransport.StaticSecretSource([]byte(s.cfg.Secret)),
+		Addr:         s.lv().cfg.ListenAddr,
+		SecretSource: secretSource{s: s},
 		Handler:      radiustransport.HandlerFunc(s.handle),
 		ErrorLog:     log.New(radiusLogWriter{s.log}, "", 0),
 	}
@@ -92,18 +149,18 @@ func (s *Server) Start(ctx context.Context) error {
 			return fmt.Errorf("start radius server: %w", err)
 		}
 	case <-time.After(50 * time.Millisecond):
-		s.log.Info("RADIUS server started", "listen_addr", s.cfg.ListenAddr)
+		s.log.Info("RADIUS server started", "listen_addr", s.lv().cfg.ListenAddr)
 	case <-ctx.Done():
 		_ = s.Stop(context.Background())
 		return ctx.Err()
 	}
-	if s.cfg.Accounting.Enabled {
+	if s.lv().cfg.Accounting.Enabled {
 		if s.accounting == nil {
 			return fmt.Errorf("radius accounting service is required")
 		}
 		s.accountingServer = &radiustransport.PacketServer{
-			Addr:         s.cfg.Accounting.ListenAddr,
-			SecretSource: radiustransport.StaticSecretSource([]byte(s.cfg.Accounting.Secret)),
+			Addr:         s.lv().cfg.Accounting.ListenAddr,
+			SecretSource: secretSource{s: s, acct: true},
 			Handler:      radiustransport.HandlerFunc(s.handleAccounting),
 			ErrorLog:     log.New(radiusLogWriter{s.log}, "", 0),
 		}
@@ -121,7 +178,7 @@ func (s *Server) Start(ctx context.Context) error {
 				return fmt.Errorf("start radius accounting server: %w", err)
 			}
 		case <-time.After(50 * time.Millisecond):
-			s.log.Info("RADIUS accounting server started", "listen_addr", s.cfg.Accounting.ListenAddr)
+			s.log.Info("RADIUS accounting server started", "listen_addr", s.lv().cfg.Accounting.ListenAddr)
 		case <-ctx.Done():
 			_ = s.Stop(context.Background())
 			return ctx.Err()
@@ -143,20 +200,21 @@ func (s *Server) Stop(ctx context.Context) error {
 		if err := s.server.Shutdown(ctx); err != nil {
 			return err
 		}
-		s.log.Info("RADIUS server stopped", "listen_addr", s.cfg.ListenAddr)
+		s.log.Info("RADIUS server stopped", "listen_addr", s.lv().cfg.ListenAddr)
 	}
 	if s.accountingServer != nil {
 		if err := s.accountingServer.Shutdown(ctx); err != nil {
 			return err
 		}
-		s.log.Info("RADIUS accounting server stopped", "listen_addr", s.cfg.Accounting.ListenAddr)
+		s.log.Info("RADIUS accounting server stopped", "listen_addr", s.lv().cfg.Accounting.ListenAddr)
 	}
 	return nil
 }
 
 func (s *Server) handle(w radiustransport.ResponseWriter, r *radiustransport.Request) {
 	if !s.sourceAllowed(r.RemoteAddr) {
-		s.log.Warn("RADIUS packet dropped from unauthorized source", "source_ip", radiusSourceIP(r.RemoteAddr), "allowed_source_subnets", s.cfg.AllowedSourceSubnets)
+		metrics.RadiusDropped.Inc("unauthorized_source")
+		s.log.Warn("RADIUS packet dropped from unauthorized source", "source_ip", radiusSourceIP(r.RemoteAddr), "allowed_source_subnets", s.lv().cfg.AllowedSourceSubnets)
 		return
 	}
 	if r.Code != radiustransport.CodeAccessRequest {
@@ -165,6 +223,9 @@ func (s *Server) handle(w radiustransport.ResponseWriter, r *radiustransport.Req
 		return
 	}
 	req := s.eapRequest(r.Packet, r.RemoteAddr)
+	ap := s.apLabel(r.RemoteAddr)
+	metrics.RadiusAPRequests.Inc(ap, "access_request")
+	policy, hasPolicy := config.PolicyFor(s.lv().ssids, req.SSID)
 	s.registry.Update(APObservation{
 		SourceIP:         radiusSourceIP(r.RemoteAddr),
 		NASIP:            req.NASIP,
@@ -241,6 +302,7 @@ func (s *Server) handle(w radiustransport.ResponseWriter, r *radiustransport.Req
 			"has_message_authenticator", hasMessageAuthenticator(challenge),
 		)
 		_ = w.Write(challenge)
+		s.countResponse(r.RemoteAddr, "challenge")
 		return
 	}
 	accept := r.Response(radiustransport.CodeAccessAccept)
@@ -254,7 +316,11 @@ func (s *Server) handle(w radiustransport.ResponseWriter, r *radiustransport.Req
 		s.reject(w, r, req, err.Error())
 		return
 	}
-	if err := addVLAN(accept, s.cfg.VLANID); err != nil {
+	vlanID := s.lv().cfg.VLANID
+	if hasPolicy && policy.VLANID > 0 {
+		vlanID = policy.VLANID
+	}
+	if err := addVLAN(accept, vlanID); err != nil {
 		s.reject(w, r, req, err.Error())
 		return
 	}
@@ -294,18 +360,22 @@ func (s *Server) handle(w radiustransport.ResponseWriter, r *radiustransport.Req
 		"imsi", coalesceString(eapStringValue(resp, func(r *lifecycle.EAPResponse) string { return r.IMSI }), req.IMSI),
 		"mac", req.MACAddress,
 		"subscriber_ip", eapStringValue(resp, func(r *lifecycle.EAPResponse) string { return r.SubscriberIP }),
-		"vlan_id", s.cfg.VLANID,
-		"session_timeout_seconds", s.cfg.AccessAccept.SessionTimeoutSeconds,
-		"termination_action", s.cfg.AccessAccept.TerminationAction,
-		"idle_timeout_seconds", s.cfg.AccessAccept.IdleTimeoutSeconds,
+		"vlan_id", vlanID,
+		"ssid", req.SSID,
+		"wifi_mode", req.WiFiMode,
+		"session_timeout_seconds", s.lv().cfg.AccessAccept.SessionTimeoutSeconds,
+		"termination_action", s.lv().cfg.AccessAccept.TerminationAction,
+		"idle_timeout_seconds", s.lv().cfg.AccessAccept.IdleTimeoutSeconds,
 		"has_message_authenticator", hasMessageAuthenticator(accept),
 	)
 	_ = w.Write(accept)
+	s.countResponse(r.RemoteAddr, "accept")
 }
 
 func (s *Server) handleAccounting(w radiustransport.ResponseWriter, r *radiustransport.Request) {
 	if !s.sourceAllowed(r.RemoteAddr) {
-		s.log.Warn("RADIUS packet dropped from unauthorized source", "source_ip", radiusSourceIP(r.RemoteAddr), "allowed_source_subnets", s.cfg.AllowedSourceSubnets)
+		metrics.RadiusDropped.Inc("unauthorized_source")
+		s.log.Warn("RADIUS packet dropped from unauthorized source", "source_ip", radiusSourceIP(r.RemoteAddr), "allowed_source_subnets", s.lv().cfg.AllowedSourceSubnets)
 		return
 	}
 	if r.Code != radiustransport.CodeAccountingRequest {
@@ -313,6 +383,7 @@ func (s *Server) handleAccounting(w radiustransport.ResponseWriter, r *radiustra
 		return
 	}
 	req := s.accountingRequest(r.Packet, r.RemoteAddr)
+	metrics.RadiusAPRequests.Inc(s.apLabel(r.RemoteAddr), "accounting_request")
 	s.registry.Update(APObservation{
 		SourceIP:         radiusSourceIP(r.RemoteAddr),
 		NASIP:            req.NASIP,
@@ -400,12 +471,12 @@ func acctCounter(octets, gigawords uint64) uint64 {
 }
 
 func (s *Server) addAccessAcceptLifetime(packet *radiustransport.Packet) error {
-	if s.cfg.AccessAccept.SessionTimeoutSeconds > 0 {
-		if err := rfc2865.SessionTimeout_Set(packet, rfc2865.SessionTimeout(s.cfg.AccessAccept.SessionTimeoutSeconds)); err != nil {
+	if s.lv().cfg.AccessAccept.SessionTimeoutSeconds > 0 {
+		if err := rfc2865.SessionTimeout_Set(packet, rfc2865.SessionTimeout(s.lv().cfg.AccessAccept.SessionTimeoutSeconds)); err != nil {
 			return fmt.Errorf("set radius session timeout: %w", err)
 		}
 	}
-	switch s.cfg.AccessAccept.TerminationAction {
+	switch s.lv().cfg.AccessAccept.TerminationAction {
 	case "", "radius_request":
 		if err := rfc2865.TerminationAction_Set(packet, rfc2865.TerminationAction_Value_RADIUSRequest); err != nil {
 			return fmt.Errorf("set radius termination action: %w", err)
@@ -415,10 +486,10 @@ func (s *Server) addAccessAcceptLifetime(packet *radiustransport.Packet) error {
 			return fmt.Errorf("set radius termination action: %w", err)
 		}
 	default:
-		return fmt.Errorf("unsupported radius termination action %q", s.cfg.AccessAccept.TerminationAction)
+		return fmt.Errorf("unsupported radius termination action %q", s.lv().cfg.AccessAccept.TerminationAction)
 	}
-	if s.cfg.AccessAccept.IdleTimeoutSeconds > 0 {
-		if err := rfc2865.IdleTimeout_Set(packet, rfc2865.IdleTimeout(s.cfg.AccessAccept.IdleTimeoutSeconds)); err != nil {
+	if s.lv().cfg.AccessAccept.IdleTimeoutSeconds > 0 {
+		if err := rfc2865.IdleTimeout_Set(packet, rfc2865.IdleTimeout(s.lv().cfg.AccessAccept.IdleTimeoutSeconds)); err != nil {
 			return fmt.Errorf("set radius idle timeout: %w", err)
 		}
 	}
@@ -451,6 +522,34 @@ func (s *Server) reject(w radiustransport.ResponseWriter, r *radiustransport.Req
 	reject := r.Response(radiustransport.CodeAccessReject)
 	_ = rfc2865.ReplyMessage_SetString(reject, reason)
 	_ = w.Write(reject)
+	s.countResponse(r.RemoteAddr, "reject")
+}
+
+// apLabel names the AP for per-AP metrics: the configured client name, else the source IP.
+func (s *Server) apLabel(addr net.Addr) string {
+	ip := radiusSourceIP(addr)
+	if parsed := net.ParseIP(ip); parsed != nil {
+		if name := s.lv().cfg.ClientNameFor(parsed); name != "" {
+			return name
+		}
+	}
+	if ip == "" {
+		return "unknown"
+	}
+	return ip
+}
+
+func (s *Server) countResponse(addr net.Addr, code string) {
+	metrics.RadiusAPResponses.Inc(s.apLabel(addr), code)
+	s.registry.RecordResponse(radiusSourceIP(addr), code)
+}
+
+// Registry exposes the AP registry (read-only use) for the admin API.
+func (s *Server) Registry() *APRegistry { return s.registry }
+
+// ResolvePolicy returns the SSID policy for a Called-Station-Id.
+func (s *Server) ResolvePolicy(calledStationID string) (config.SSIDPolicy, bool) {
+	return config.PolicyFor(s.lv().ssids, config.SSIDFromCalledStationID(calledStationID))
 }
 
 type eapDescription struct {
@@ -569,16 +668,24 @@ func (s *Server) eapRequest(packet *radiustransport.Packet, remoteAddr net.Addr)
 	if nasIP == "" {
 		nasIP = radiusSourceIP(remoteAddr)
 	}
+	called := rfc2865.CalledStationID_GetString(packet)
+	ssid := config.SSIDFromCalledStationID(called)
+	apn, wifiMode := s.lv().sub.DefaultAPN, config.WiFiModeInternetViaEPDG
+	if policy, ok := config.PolicyFor(s.lv().ssids, ssid); ok {
+		apn, wifiMode = policy.APN, policy.WiFiMode
+	}
 	return lifecycle.EAPRequest{
 		SessionID:        rfc2865.State_GetString(packet),
 		IMSI:             imsi,
 		MACAddress:       mac,
 		Username:         username,
 		EAPIdentity:      eapID,
-		Realm:            s.sub.DefaultRealm,
-		APN:              s.sub.DefaultAPN,
+		Realm:            s.lv().sub.DefaultRealm,
+		APN:              apn,
+		SSID:             ssid,
+		WiFiMode:         wifiMode,
 		CallingStationID: rfc2865.CallingStationID_GetString(packet),
-		CalledStationID:  rfc2865.CalledStationID_GetString(packet),
+		CalledStationID:  called,
 		NASIP:            nasIP,
 		NASIdentifier:    rfc2865.NASIdentifier_GetString(packet),
 		AcctSessionID:    rfc2866.AcctSessionID_GetString(packet),
@@ -626,14 +733,14 @@ func parseAllowedSources(cidrs []string, log *slog.Logger) []*net.IPNet {
 }
 
 func (s *Server) sourceAllowed(addr net.Addr) bool {
-	if len(s.allowedSources) == 0 {
+	if len(s.lv().allowed) == 0 {
 		return true
 	}
 	ip := net.ParseIP(radiusSourceIP(addr))
 	if ip == nil {
 		return false
 	}
-	for _, network := range s.allowedSources {
+	for _, network := range s.lv().allowed {
 		if network.Contains(ip) {
 			return true
 		}

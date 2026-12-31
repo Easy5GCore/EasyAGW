@@ -33,6 +33,8 @@ type CreateSessionResult struct {
 	GTPCTEID       uint32
 	LocalGTPUTEID  uint32
 	RemoteGTPUTEID uint32
+	PCSCF          []net.IP
+	DNS            []net.IP
 }
 
 func IsContextNotFound(err error) bool {

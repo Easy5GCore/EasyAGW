@@ -46,12 +46,17 @@ func (c *GTPClient) CreateSession(ctx context.Context, sess *session.Session) (*
 		GTPCTEID:       result.GTPCTEID,
 		LocalGTPUTEID:  result.LocalGTPUTEID,
 		RemoteGTPUTEID: result.RemoteGTPUTEID,
+		PCSCF:          result.PCSCF,
+		DNS:            result.DNS,
 	}, nil
 }
 
 func (c *GTPClient) DeleteSession(ctx context.Context, sess *session.Session) error {
 	return c.inner.DeleteSession(ctx, sess)
 }
+
+// PeerHealth reports the S2a GTP-C peer echo state.
+func (c *GTPClient) PeerHealth() gtp.PeerHealthStatus { return c.inner.PeerHealth() }
 
 func (c *GTPClient) Type() string { return ModeGTP }
 

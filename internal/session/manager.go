@@ -16,6 +16,8 @@ type CreateInput struct {
 	MACAddress       string
 	APN              string
 	Realm            string
+	SSID             string
+	WiFiMode         string
 	Username         string
 	EAPIdentity      string
 	CallingStationID string
@@ -88,6 +90,8 @@ func (m *Manager) Create(input CreateInput) *Session {
 		MACAddress:       input.MACAddress,
 		APN:              input.APN,
 		Realm:            input.Realm,
+		SSID:             input.SSID,
+		WiFiMode:         input.WiFiMode,
 		Username:         input.Username,
 		EAPIdentity:      input.EAPIdentity,
 		CallingStationID: input.CallingStationID,
@@ -218,6 +222,25 @@ func (m *Manager) ApplyPGWResult(id string, pgwControlIP, pgwUserIP net.IP, gtpc
 			m.byTEID[s.GTPCTEID] = s
 		}
 	})
+}
+
+// SetPCO stores the P-CSCF and DNS addresses returned in the Create Session
+// Response PCO (Native IMS mode).
+func (m *Manager) SetPCO(id string, pcscf, dns []net.IP) (*Session, error) {
+	return m.update(id, func(s *Session) {
+		s.PCSCF = ipStrings(pcscf)
+		s.PCODNS = ipStrings(dns)
+	})
+}
+
+func ipStrings(ips []net.IP) []string {
+	var out []string
+	for _, ip := range ips {
+		if ip != nil {
+			out = append(out, ip.String())
+		}
+	}
+	return out
 }
 
 func (m *Manager) Delete(id string) (*Session, bool) {
@@ -987,6 +1010,8 @@ func clone(s *Session) *Session {
 	cp.PGWControlIP = cloneIP(s.PGWControlIP)
 	cp.PGWUserIP = cloneIP(s.PGWUserIP)
 	cp.RadiusClass = append([]byte(nil), s.RadiusClass...)
+	cp.PCSCF = append([]string(nil), s.PCSCF...)
+	cp.PCODNS = append([]string(nil), s.PCODNS...)
 	return &cp
 }
 

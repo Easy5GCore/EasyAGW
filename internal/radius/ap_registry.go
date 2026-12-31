@@ -3,6 +3,7 @@ package radius
 import (
 	"log/slog"
 	"net"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,9 @@ type APRecord struct {
 	LastSeen               time.Time
 	AuthRequestCount       uint64
 	AccountingRequestCount uint64
+	AuthAccepts            uint64
+	AuthRejects            uint64
+	AuthChallenges         uint64
 }
 
 type APRegistry struct {
@@ -75,6 +79,37 @@ func (r *APRegistry) Update(obs APObservation) APRecord {
 		)
 	}
 	return *rec
+}
+
+// RecordResponse counts an Access-Accept / Access-Reject / Access-Challenge
+// sent to the AP with the given source IP.
+func (r *APRegistry) RecordResponse(sourceIP string, code string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rec := r.records[sourceIP]
+	if rec == nil {
+		return
+	}
+	switch code {
+	case "accept":
+		rec.AuthAccepts++
+	case "reject":
+		rec.AuthRejects++
+	case "challenge":
+		rec.AuthChallenges++
+	}
+}
+
+// Snapshot returns a copy of all known AP records sorted by source IP.
+func (r *APRegistry) Snapshot() []APRecord {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]APRecord, 0, len(r.records))
+	for _, rec := range r.records {
+		out = append(out, *rec)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].SourceIP < out[j].SourceIP })
+	return out
 }
 
 func parseCalledStationID(value string) (string, string) {

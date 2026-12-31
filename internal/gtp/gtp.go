@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/vectorcore/twag/internal/config"
+	"github.com/vectorcore/twag/internal/metrics"
 	"github.com/vectorcore/twag/internal/session"
 )
 
@@ -61,6 +62,9 @@ type CreateSessionResult struct {
 	GTPCTEID       uint32
 	LocalGTPUTEID  uint32
 	RemoteGTPUTEID uint32
+	// PCSCF and DNS are the IPv4 addresses returned in the response PCO.
+	PCSCF []net.IP
+	DNS   []net.IP
 }
 
 type PeerHealthStatus struct {
@@ -166,17 +170,23 @@ func (c *GTPClient) CreateSession(ctx context.Context, sess *session.Session) (*
 		"local_gtpc_teid", localGTPC,
 		"local_gtpu_teid", localGTPU,
 	)
+	started := time.Now()
 	resp, err := c.doTransaction(ctx, msg, gtpv2CreateSessionResp, "Create Session")
+	metrics.S2aCreateSeconds.Observe(time.Since(started).Seconds())
 	if err != nil {
+		metrics.S2aCreateTotal.Inc("error", createFailureCause(err))
 		return nil, err
 	}
 	if resp.Type != gtpv2CreateSessionResp {
+		metrics.S2aCreateTotal.Inc("error", "unexpected_response")
 		return nil, fmt.Errorf("expected GTPv2 Create Session Response, got message type %d", resp.Type)
 	}
 	result, cause, err := c.parseCreateSessionResponse(resp, localGTPU)
 	if err != nil {
+		metrics.S2aCreateTotal.Inc("error", createFailureCause(err))
 		return nil, err
 	}
+	metrics.S2aCreateTotal.Inc("ok", CauseName(cause))
 	c.log.Info("GTP-C Create Session Response received",
 		"session_id", sess.ID,
 		"imsi", sess.IMSI,
@@ -190,6 +200,21 @@ func (c *GTPClient) CreateSession(ctx context.Context, sess *session.Session) (*
 		"remote_gtpu_teid", result.RemoteGTPUTEID,
 	)
 	return result, nil
+}
+
+// createFailureCause classifies a Create Session failure for metrics.
+func createFailureCause(err error) string {
+	var gerr *GTPError
+	switch {
+	case errors.As(err, &gerr):
+		return CauseName(gerr.Cause)
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	default:
+		return "error"
+	}
 }
 
 func normalizeEchoConfig(cfg config.GTPEchoConfig, log *slog.Logger) config.GTPEchoConfig {
@@ -232,19 +257,24 @@ func (c *GTPClient) DeleteSession(ctx context.Context, sess *session.Session) er
 	c.log.Info("GTP-C Delete Session Request sent", "session_id", sess.ID, "imsi", sess.IMSI, "gtpc_teid", sess.GTPCTEID)
 	resp, err := c.doTransaction(ctx, msg, gtpv2DeleteSessionResp, "Delete Session")
 	if err != nil {
+		metrics.S2aDeleteTotal.Inc("error")
 		return err
 	}
 	if resp.Type != gtpv2DeleteSessionResp {
+		metrics.S2aDeleteTotal.Inc("error")
 		return fmt.Errorf("expected GTPv2 Delete Session Response, got message type %d", resp.Type)
 	}
 	ies, err := decodeIEs(resp.Payload)
 	if err != nil {
+		metrics.S2aDeleteTotal.Inc("error")
 		return err
 	}
 	cause := parseCause(ies)
 	if cause != causeRequestAccepted {
+		metrics.S2aDeleteTotal.Inc("error")
 		return &GTPError{Operation: "GTP-C Delete Session", Cause: cause}
 	}
+	metrics.S2aDeleteTotal.Inc("ok")
 	c.log.Info("GTP-C Delete Session Response received", "session_id", sess.ID, "imsi", sess.IMSI, "gtp_cause", cause)
 	return nil
 }
@@ -422,6 +452,7 @@ func (c *GTPClient) echo(ctx context.Context) (uint32, time.Duration, error) {
 }
 
 func (c *GTPClient) recordEchoSuccess(seq uint32, latency time.Duration) (PeerHealth, bool) {
+	metrics.GTPEchoTotal.Inc("ok")
 	c.healthMu.Lock()
 	defer c.healthMu.Unlock()
 	previous := c.peerHealth
@@ -441,6 +472,7 @@ func (c *GTPClient) recordEchoSuccess(seq uint32, latency time.Duration) (PeerHe
 }
 
 func (c *GTPClient) recordEchoFailure(err error) (int, bool) {
+	metrics.GTPEchoTotal.Inc("failure")
 	c.healthMu.Lock()
 	defer c.healthMu.Unlock()
 	c.consecutiveEchoFailures++
@@ -762,7 +794,7 @@ func (c *GTPClient) nextTEIDValue() uint32 {
 func (c *GTPClient) createSessionPayload(sess *session.Session, localGTPC, localGTPU uint32) []byte {
 	localGTPCIP := net.ParseIP(c.cfg.LocalGTPCIP)
 	localGTPUIP := net.ParseIP(c.cfg.LocalGTPUIP)
-	apn := firstNonEmpty(c.cfg.APN, sess.APN)
+	apn := firstNonEmpty(sess.APN, c.cfg.APN)
 	chargingChars, err := chargingCharacteristicsValue(c.cfg.ChargingCharacteristics)
 	if err != nil {
 		chargingChars = defaultChargingCharacteristics
@@ -790,6 +822,10 @@ func (c *GTPClient) createSessionPayload(sess *session.Session, localGTPC, local
 			bearerQoSIE(9),
 		)},
 	)
+	if sess.WiFiMode == config.WiFiModeNativeIMS {
+		// Native IMS over trusted WLAN: ask the PGW for P-CSCF and DNS addresses.
+		ies = append(ies, pcoRequest())
+	}
 	if sess.MSISDN != "" {
 		ies = append(ies, bcdIE(ieMSISDN, sess.MSISDN))
 	}
@@ -824,6 +860,9 @@ func (c *GTPClient) parseCreateSessionResponse(resp gtpv2Message, localGTPU uint
 		PGWControlIP:  net.ParseIP(c.cfg.RemotePGWGTPCIP),
 		PGWUserIP:     net.ParseIP(c.cfg.RemotePGWGTPUIP),
 		LocalGTPUTEID: localGTPU,
+	}
+	if ie, ok := findIE(ies, iePCO, 0); ok {
+		result.PCSCF, result.DNS = parsePCO(ie.Payload)
 	}
 	if iface, teid, ip, ok := findFTEIDByInterface(ies, ifaceS2aPGWGTPC, 1, 0); ok {
 		if iface != ifaceS2aPGWGTPC {

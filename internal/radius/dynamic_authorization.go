@@ -2,12 +2,14 @@ package radius
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"time"
 
 	"github.com/vectorcore/twag/internal/config"
+	"github.com/vectorcore/twag/internal/metrics"
 	"github.com/vectorcore/twag/internal/session"
 	radiustransport "layeh.com/radius"
 	"layeh.com/radius/rfc2865"
@@ -18,7 +20,13 @@ import (
 type DynamicAuthorizer struct {
 	cfg config.RadiusDisconnectConfig
 	log *slog.Logger
+	// secretFor, when set, returns the shared secret for a NAS address
+	// (per-AP secrets); an empty result falls back to cfg.Secret.
+	secretFor func(net.IP) string
 }
+
+// SetSecretResolver installs a per-NAS shared-secret lookup.
+func (d *DynamicAuthorizer) SetSecretResolver(fn func(net.IP) string) { d.secretFor = fn }
 
 func NewDynamicAuthorizer(cfg config.RadiusDisconnectConfig, log *slog.Logger) *DynamicAuthorizer {
 	return &DynamicAuthorizer{cfg: cfg, log: log}
@@ -31,6 +39,30 @@ func (d *DynamicAuthorizer) DisconnectOrCoA(ctx context.Context, tombstone *sess
 	if !d.cfg.Enabled {
 		return fmt.Errorf("RADIUS dynamic authorization disabled")
 	}
+	return d.send(ctx, tombstone)
+}
+
+// Disconnect sends a Disconnect-Request for an operator-initiated release.
+// It works even when session_recovery.radius_disconnect.enabled is false.
+func (d *DynamicAuthorizer) Disconnect(ctx context.Context, tombstone *session.RecoveryTombstone) error {
+	if tombstone == nil {
+		return fmt.Errorf("recovery tombstone is required")
+	}
+	cfg := *d
+	cfg.cfg.RequestType = "disconnect"
+	return cfg.send(ctx, tombstone)
+}
+
+func (d *DynamicAuthorizer) secretForNAS(nasIP string) string {
+	if d.secretFor != nil {
+		if s := d.secretFor(net.ParseIP(nasIP)); s != "" {
+			return s
+		}
+	}
+	return d.cfg.Secret
+}
+
+func (d *DynamicAuthorizer) send(ctx context.Context, tombstone *session.RecoveryTombstone) error {
 	nasIP := tombstone.NASIP
 	if net.ParseIP(nasIP) == nil {
 		return fmt.Errorf("RADIUS dynamic authorization destination NAS IP unavailable for session")
@@ -49,7 +81,7 @@ func (d *DynamicAuthorizer) DisconnectOrCoA(ctx context.Context, tombstone *sess
 	attempts := d.cfg.Retries + 1
 	var lastErr error
 	for attempt := 1; attempt <= attempts; attempt++ {
-		packet := radiustransport.New(code, []byte(d.cfg.Secret))
+		packet := radiustransport.New(code, []byte(d.secretForNAS(nasIP)))
 		addDynamicAuthorizationAttributes(packet, tombstone, nasIP)
 		timeout := time.Duration(d.cfg.TimeoutSeconds) * time.Second
 		if timeout <= 0 {
@@ -75,6 +107,7 @@ func (d *DynamicAuthorizer) DisconnectOrCoA(ctx context.Context, tombstone *sess
 		cancel()
 		if err != nil {
 			lastErr = err
+			metrics.DMTotal.Inc(requestType, dmErrorResult(err))
 			d.log.Warn("RADIUS dynamic authorization request failed",
 				"request_type", requestType,
 				"attempt", attempt,
@@ -86,6 +119,7 @@ func (d *DynamicAuthorizer) DisconnectOrCoA(ctx context.Context, tombstone *sess
 			continue
 		}
 		if resp.Code == ack {
+			metrics.DMTotal.Inc(requestType, "ack")
 			d.log.Info("RADIUS dynamic authorization ACK received",
 				"request_type", requestType,
 				"nas_addr", addr,
@@ -96,6 +130,7 @@ func (d *DynamicAuthorizer) DisconnectOrCoA(ctx context.Context, tombstone *sess
 			return nil
 		}
 		if resp.Code == nak {
+			metrics.DMTotal.Inc(requestType, "nak")
 			cause := rfc3576.ErrorCause_Get(resp)
 			return fmt.Errorf("RADIUS %s NAK received: error_cause=%s", requestType, cause.String())
 		}
@@ -105,6 +140,17 @@ func (d *DynamicAuthorizer) DisconnectOrCoA(ctx context.Context, tombstone *sess
 		lastErr = fmt.Errorf("RADIUS dynamic authorization timed out")
 	}
 	return lastErr
+}
+
+func dmErrorResult(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return "timeout"
+	}
+	return "error"
 }
 
 func addDynamicAuthorizationAttributes(packet *radiustransport.Packet, tombstone *session.RecoveryTombstone, nasIP string) {

@@ -76,6 +76,21 @@ func (m *Manager) Start(ctx context.Context) error {
 	return nil
 }
 
+// AnnounceGateway sends gratuitous ARPs for the virtual gateway (HA promotion).
+func (m *Manager) AnnounceGateway(count int) error {
+	if m.arp == nil || !m.cfg.Access.ARPProxy.Enabled || count <= 0 {
+		return nil
+	}
+	return m.arp.AnnounceGateway(count)
+}
+
+// SetPCSCFOption120 switches DHCP option 120 delivery of P-CSCF addresses (live).
+func (m *Manager) SetPCSCFOption120(on bool) {
+	if m.dhcp != nil {
+		m.dhcp.SetPCSCFOption120(on)
+	}
+}
+
 func (m *Manager) Stop() error {
 	var errs []error
 	if m.dhcp != nil {

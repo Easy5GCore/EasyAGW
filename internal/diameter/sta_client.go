@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/vectorcore/twag/internal/config"
+	"github.com/vectorcore/twag/internal/metrics"
 )
 
 type STaClient interface {
@@ -720,9 +721,23 @@ func (c *STaDiameterClient) sendRequest(ctx context.Context, req message) (messa
 	conn := c.conn
 	c.mu.RUnlock()
 	if conn == nil {
+		if req.CommandCode == commandDER {
+			metrics.STaDERTotal.Inc("error")
+		}
 		return message{}, fmt.Errorf("diameter peer is not open")
 	}
-	return c.sendRequestOnConn(ctx, conn, req)
+	if req.CommandCode != commandDER {
+		return c.sendRequestOnConn(ctx, conn, req)
+	}
+	started := time.Now()
+	ans, err := c.sendRequestOnConn(ctx, conn, req)
+	metrics.STaDERSeconds.Observe(time.Since(started).Seconds())
+	if err != nil {
+		metrics.STaDERTotal.Inc("error")
+	} else {
+		metrics.STaDERTotal.Inc("ok")
+	}
+	return ans, err
 }
 
 func (c *STaDiameterClient) sendRequestOnConn(ctx context.Context, conn net.Conn, req message) (message, error) {

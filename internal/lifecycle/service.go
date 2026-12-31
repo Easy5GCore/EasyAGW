@@ -13,8 +13,10 @@ import (
 
 	"github.com/vectorcore/twag/internal/aaa"
 	"github.com/vectorcore/twag/internal/config"
+	"github.com/vectorcore/twag/internal/events"
 	"github.com/vectorcore/twag/internal/gtpu"
 	"github.com/vectorcore/twag/internal/ipam"
+	"github.com/vectorcore/twag/internal/metrics"
 	"github.com/vectorcore/twag/internal/pgw"
 	"github.com/vectorcore/twag/internal/routing"
 	"github.com/vectorcore/twag/internal/session"
@@ -31,6 +33,8 @@ type AttachRequest struct {
 	APN              string `json:"apn,omitempty"`
 	CallingStationID string `json:"calling_station_id,omitempty"`
 	CalledStationID  string `json:"called_station_id,omitempty"`
+	SSID             string `json:"ssid,omitempty"`
+	WiFiMode         string `json:"wifi_mode,omitempty"`
 	NASIP            string `json:"nas_ip,omitempty"`
 	NASIdentifier    string `json:"nas_identifier,omitempty"`
 	AcctSessionID    string `json:"acct_session_id,omitempty"`
@@ -77,6 +81,8 @@ type EAPRequest struct {
 	APN              string
 	CallingStationID string
 	CalledStationID  string
+	SSID             string
+	WiFiMode         string
 	NASIP            string
 	NASIdentifier    string
 	AcctSessionID    string
@@ -144,6 +150,7 @@ type Service struct {
 	user              userplane.UserPlane
 	access            AccessSessionBinder
 	dynamicAuthorizer DynamicAuthorizer
+	policy            func(calledStationID string) (config.SSIDPolicy, bool)
 	log               *slog.Logger
 	locks             sync.Map
 	counters          lifecycleCounters
@@ -197,6 +204,28 @@ func (s *Service) SetAccessSessionBinder(access AccessSessionBinder) {
 	s.access = access
 }
 
+// SetPolicyResolver sets the SSID policy lookup used when a session is
+// re-created from the auth cache (no RADIUS request in hand).
+func (s *Service) SetPolicyResolver(fn func(calledStationID string) (config.SSIDPolicy, bool)) {
+	s.policy = fn
+}
+
+// resolvePolicy fills SSID and WiFiMode of an attach request.
+func (s *Service) resolvePolicy(req AttachRequest) AttachRequest {
+	if req.SSID == "" {
+		req.SSID = config.SSIDFromCalledStationID(req.CalledStationID)
+	}
+	if req.WiFiMode == "" && s.policy != nil {
+		if p, ok := s.policy(req.CalledStationID); ok {
+			req.WiFiMode = p.WiFiMode
+		}
+	}
+	if req.WiFiMode == "" {
+		req.WiFiMode = config.WiFiModeInternetViaEPDG
+	}
+	return req
+}
+
 func (s *Service) SetDynamicAuthorizer(authorizer DynamicAuthorizer) {
 	s.dynamicAuthorizer = authorizer
 }
@@ -243,6 +272,8 @@ func (s *Service) Attach(ctx context.Context, req AttachRequest) (*AttachRespons
 		MACAddress:       req.MACAddress,
 		APN:              req.APN,
 		Realm:            req.Realm,
+		SSID:             req.SSID,
+		WiFiMode:         req.WiFiMode,
 		Username:         req.Username,
 		EAPIdentity:      req.EAPIdentity,
 		CallingStationID: req.CallingStationID,
@@ -376,6 +407,8 @@ func (s *Service) AttachAuthorized(ctx context.Context, req AttachRequest, auth 
 		MACAddress:       req.MACAddress,
 		APN:              coalesceString(auth.APN, req.APN),
 		Realm:            req.Realm,
+		SSID:             req.SSID,
+		WiFiMode:         req.WiFiMode,
 		Username:         req.Username,
 		EAPIdentity:      req.EAPIdentity,
 		CallingStationID: req.CallingStationID,
@@ -409,7 +442,51 @@ func (s *Service) AttachAuthorized(ctx context.Context, req AttachRequest, auth 
 	return resp, err
 }
 
+// ExchangeEAP relays one EAP message and records the outcome in metrics and events.
 func (s *Service) ExchangeEAP(ctx context.Context, req EAPRequest) (*EAPResponse, error) {
+	resp, err := s.exchangeEAP(ctx, req)
+	result, cause := eapOutcome(resp, err)
+	metrics.EAPTotal.Inc(result, cause)
+	if result != "challenge" {
+		ev := events.Event{Type: events.TypeAuth, Result: result, Cause: cause, IMSI: req.IMSI, MAC: req.MACAddress,
+			SSID: coalesceString(req.SSID, config.SSIDFromCalledStationID(req.CalledStationID)), AP: coalesceString(req.NASIdentifier, req.NASIP), APN: req.APN}
+		if resp != nil {
+			ev.IMSI = coalesceString(resp.IMSI, ev.IMSI)
+			ev.IP = resp.SubscriberIP
+			ev.APN = coalesceString(resp.APN, ev.APN)
+		}
+		if err != nil {
+			ev.Detail = err.Error()
+		}
+		events.Default.Add(ev)
+	}
+	return resp, err
+}
+
+// eapOutcome classifies an EAP exchange for metrics: result is challenge,
+// success or failure; cause is a short label-safe class (empty on success).
+func eapOutcome(resp *EAPResponse, err error) (string, string) {
+	if err == nil && resp != nil && resp.State == string(aaa.EAPStateChallenge) {
+		return "challenge", ""
+	}
+	if err == nil {
+		return "success", ""
+	}
+	switch {
+	case errors.Is(err, aaa.ErrRejected):
+		return "failure", "aaa_rejected"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "failure", "timeout"
+	case strings.Contains(err.Error(), "PGW") || strings.Contains(err.Error(), "GTP-C") || strings.Contains(err.Error(), "rejected with cause"):
+		return "failure", "s2a_failure"
+	case strings.Contains(strings.ToLower(err.Error()), "diameter") || strings.Contains(err.Error(), "STa"):
+		return "failure", "sta_error"
+	default:
+		return "failure", "other"
+	}
+}
+
+func (s *Service) exchangeEAP(ctx context.Context, req EAPRequest) (*EAPResponse, error) {
 	req = s.eapWithDefaults(req)
 	res, err := s.aaa.ExchangeEAP(ctx, aaa.EAPRequest{
 		SessionID:  req.SessionID,
@@ -472,6 +549,8 @@ func (s *Service) ExchangeEAP(ctx context.Context, req EAPRequest) (*EAPResponse
 		APN:              coalesceString(res.APN, req.APN),
 		CallingStationID: req.CallingStationID,
 		CalledStationID:  req.CalledStationID,
+		SSID:             req.SSID,
+		WiFiMode:         req.WiFiMode,
 		NASIP:            req.NASIP,
 		NASIdentifier:    req.NASIdentifier,
 		AcctSessionID:    req.AcctSessionID,
@@ -614,6 +693,8 @@ func (s *Service) activateAuthorizedSession(ctx context.Context, sess *session.S
 	s.log.Info("PGW session requested", sessionLogAttrs(pending)...)
 	pgwResult, err := s.pgw.CreateSession(ctx, pending)
 	if err != nil {
+		metrics.AttachTotal.Inc("failure", pending.WiFiMode)
+		events.Default.Add(events.Event{Type: events.TypeAttach, Result: "failure", IMSI: pending.IMSI, MAC: pending.MACAddress, SSID: pending.SSID, AP: coalesceString(pending.NASIdentifier, pending.NASIP), APN: pending.APN, Detail: err.Error()})
 		s.log.Warn("PGW session failed", append(sessionLogAttrs(pending), "reason", err.Error())...)
 		s.releaseIP(pending.ID)
 		failed, markErr := s.sessions.MarkFailed(pending.ID, err.Error())
@@ -641,6 +722,11 @@ func (s *Service) activateAuthorizedSession(ctx context.Context, sess *session.S
 				return nil, updateErr
 			}
 			routable = updated
+		}
+		if len(pgwResult.PCSCF) > 0 || len(pgwResult.DNS) > 0 {
+			if updated, updateErr := s.sessions.SetPCO(routable.ID, pgwResult.PCSCF, pgwResult.DNS); updateErr == nil {
+				routable = updated
+			}
 		}
 	}
 	if routable.SubscriberIP == nil {
@@ -715,6 +801,8 @@ func (s *Service) activateAuthorizedSession(ctx context.Context, sess *session.S
 		)
 	}
 	s.log.Info("session active", sessionLogAttrs(active)...)
+	metrics.AttachTotal.Inc("success", active.WiFiMode)
+	events.Default.Add(events.Event{Type: events.TypeAttach, Result: "success", IMSI: active.IMSI, MSISDN: active.MSISDN, MAC: active.MACAddress, IP: ipString(active.SubscriberIP), SSID: active.SSID, AP: coalesceString(active.NASIdentifier, active.NASIP), APN: active.APN})
 	return responseFromSession(active), nil
 }
 
@@ -1347,8 +1435,22 @@ func (s *Service) detachSessionLocked(ctx context.Context, sess *session.Session
 	terminated, _ := s.sessions.Delete(terminating.ID)
 	if terminated != nil {
 		s.log.Info("session terminated", sessionLogAttrs(terminated)...)
+		metrics.DetachTotal.Inc(detachReasonLabel(terminated))
+		events.Default.Add(events.Event{Type: events.TypeDetach, Result: "ok", Cause: terminated.AcctTerminateCause, IMSI: terminated.IMSI, MSISDN: terminated.MSISDN, MAC: terminated.MACAddress, IP: ipString(terminated.SubscriberIP), SSID: terminated.SSID, AP: coalesceString(terminated.NASIdentifier, terminated.NASIP), APN: terminated.APN, Detail: terminated.Reason})
 	}
 	return detachResponseFromSession(terminated), errors.Join(errs...)
+}
+
+// detachReasonLabel is a bounded label for the detach counter.
+func detachReasonLabel(sess *session.Session) string {
+	switch strings.ToLower(strings.ReplaceAll(sess.AcctTerminateCause, " ", "-")) {
+	case "":
+		return "network_or_admin"
+	case "user-request", "lost-carrier", "idle-timeout", "session-timeout", "admin-reset", "admin-reboot", "nas-request", "nas-error":
+		return strings.ToLower(strings.ReplaceAll(sess.AcctTerminateCause, "-", "_"))
+	default:
+		return "other"
+	}
 }
 
 func nonFatalPGWDeleteError(err error) bool {
@@ -1375,6 +1477,7 @@ func accountingStopShouldDetach(state session.State) bool {
 }
 
 func (s *Service) HandleGTPUErrorIndication(ctx context.Context, ind gtpu.ErrorIndication) error {
+	metrics.GTPUErrorInds.Inc()
 	if ind.OffendingTEID == 0 {
 		s.log.Warn("GTP-U Error Indication unmapped",
 			"remote_ip", ipStringFromAddr(ind.RemoteAddr),
@@ -1959,7 +2062,7 @@ func (s *Service) withDefaults(req AttachRequest) AttachRequest {
 	if req.EAPIdentity == "" {
 		req.EAPIdentity = req.Username
 	}
-	return req
+	return s.resolvePolicy(req)
 }
 
 func (s *Service) eapWithDefaults(req EAPRequest) EAPRequest {

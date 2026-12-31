@@ -14,6 +14,7 @@ const (
 	ieRecovery       uint8 = 3
 	ieAPN            uint8 = 71
 	ieAMBR           uint8 = 72
+	iePCO            uint8 = 78
 	ieEBI            uint8 = 73
 	ieMSISDN         uint8 = 76
 	iePAA            uint8 = 79
@@ -279,4 +280,69 @@ func digitNibble(b byte) byte {
 		return b - '0'
 	}
 	return 0x0f
+}
+
+// PCO container identifiers (TS 24.008 table 10.5.154 / 3GPP TS 24.008 10.5.6.3).
+const (
+	pcoPCSCFIPv4Request uint16 = 0x000C // P-CSCF Address Request
+	pcoDNSIPv4Request   uint16 = 0x000D // DNS Server IPv4 Address Request
+)
+
+// pcoRequest builds the Protocol Configuration Options IE for a Create
+// Session Request that asks the PGW for P-CSCF IPv4 address(es) and DNS
+// server IPv4 address(es). Byte 0 is 0x80: extension bit set, configuration
+// protocol 0 (PPP for use with IP PDP type or IP PDN type).
+func pcoRequest() gtpv2IE {
+	payload := []byte{0x80}
+	for _, id := range []uint16{pcoPCSCFIPv4Request, pcoDNSIPv4Request} {
+		payload = append(payload, byte(id>>8), byte(id), 0)
+	}
+	return gtpv2IE{Type: iePCO, Payload: payload}
+}
+
+// parsePCO extracts the IPv4 P-CSCF and DNS server addresses from a PCO IE
+// payload (response containers use the same identifiers as the requests).
+// Malformed containers end parsing; what was read so far is returned.
+func parsePCO(payload []byte) (pcscf, dns []net.IP) {
+	if len(payload) < 1 || payload[0]&0x80 == 0 {
+		return nil, nil
+	}
+	b := payload[1:]
+	for len(b) >= 3 {
+		id := binary.BigEndian.Uint16(b[0:2])
+		l := int(b[2])
+		if len(b) < 3+l {
+			break
+		}
+		data := b[3 : 3+l]
+		b = b[3+l:]
+		if l != 4 {
+			continue
+		}
+		ip := net.IPv4(data[0], data[1], data[2], data[3])
+		switch id {
+		case pcoPCSCFIPv4Request:
+			pcscf = append(pcscf, ip)
+		case pcoDNSIPv4Request:
+			dns = append(dns, ip)
+		}
+	}
+	return pcscf, dns
+}
+
+// CauseName returns a short, label-safe name for a GTPv2 cause value.
+func CauseName(cause uint8) string {
+	names := map[uint8]string{
+		16: "request_accepted", 17: "accepted_partially", 18: "new_pdn_type_network_preference", 19: "new_pdn_type_single_address_bearer",
+		64: "context_not_found", 65: "invalid_message_format", 66: "version_not_supported", 67: "invalid_length",
+		68: "service_not_supported", 69: "mandatory_ie_incorrect", 70: "mandatory_ie_missing", 72: "system_failure",
+		73: "no_resources_available", 74: "semantic_error_in_tad", 75: "syntactic_error_in_tad", 78: "missing_or_unknown_apn",
+		83: "preferred_pdn_type_not_supported", 84: "all_dynamic_addresses_occupied", 89: "service_denied",
+		92: "user_authentication_failed", 93: "apn_access_denied", 94: "request_rejected", 96: "imsi_imei_not_known",
+		100: "remote_peer_not_responding", 105: "multiple_pdn_connections_for_apn_not_allowed", 110: "no_memory_available",
+	}
+	if n, ok := names[cause]; ok {
+		return n
+	}
+	return "cause_" + strconv.Itoa(int(cause))
 }
