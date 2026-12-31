@@ -16,10 +16,19 @@ import (
 type Logger struct {
 	*slog.Logger
 	close func() error
+	level *slog.LevelVar
+}
+
+// SetLevel changes the file log level at runtime (debug, info, warn, error).
+func (l *Logger) SetLevel(level string) {
+	if l != nil && l.level != nil {
+		l.level.Set(parseLevel(level))
+	}
 }
 
 func New(cfg config.LoggingConfig, debugConsole bool) (*Logger, error) {
-	level := parseLevel(cfg.Level)
+	level := new(slog.LevelVar)
+	level.Set(parseLevel(cfg.Level))
 	var handlers []slog.Handler
 	var closeFns []func() error
 
@@ -28,14 +37,14 @@ func New(cfg config.LoggingConfig, debugConsole bool) (*Logger, error) {
 			if !debugConsole {
 				return nil, fmt.Errorf("create log directory for %q: %w", cfg.File, err)
 			}
-			fmt.Fprintf(os.Stderr, "VectorCore TWAG: cannot open log file %q: %v\n", cfg.File, err)
+			fmt.Fprintf(os.Stderr, "EasyAGW: cannot open log file %q: %v\n", cfg.File, err)
 		} else {
 			f, err := os.OpenFile(cfg.File, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 			if err != nil {
 				if !debugConsole {
 					return nil, fmt.Errorf("open log file %q: %w", cfg.File, err)
 				}
-				fmt.Fprintf(os.Stderr, "VectorCore TWAG: cannot open log file %q: %v\n", cfg.File, err)
+				fmt.Fprintf(os.Stderr, "EasyAGW: cannot open log file %q: %v\n", cfg.File, err)
 			} else {
 				handlers = append(handlers, jsonHandler(f, level))
 				closeFns = append(closeFns, f.Close)
@@ -51,6 +60,7 @@ func New(cfg config.LoggingConfig, debugConsole bool) (*Logger, error) {
 	}
 
 	return &Logger{
+		level:  level,
 		Logger: slog.New(multiHandler{handlers: handlers}),
 		close: func() error {
 			var errs []error

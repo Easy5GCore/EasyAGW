@@ -297,7 +297,7 @@ func Default() *Config {
 	return &Config{
 		Logging: LoggingConfig{
 			Level: "info",
-			File:  "/var/log/vectorcore/twag/twag.log",
+			File:  "/var/log/easyagw/easyagw.log",
 		},
 		Access: AccessConfig{
 			Netmask: "255.255.255.0",
@@ -342,7 +342,7 @@ func (c *Config) ApplyDefaults() {
 		c.Logging.Level = "info"
 	}
 	if c.Logging.File == "" {
-		c.Logging.File = "/var/log/vectorcore/twag/twag.log"
+		c.Logging.File = "/var/log/easyagw/easyagw.log"
 	}
 	if c.Access.Netmask == "" {
 		c.Access.Netmask = "255.255.255.0"
