@@ -27,10 +27,12 @@ const (
 	iePDNType        uint8 = 99
 	ieAPNRestriction uint8 = 127
 	ieSelectionMode  uint8 = 128
+	ieTWANIdentifier uint8 = 169
 )
 
 const (
 	causeRequestAccepted uint8 = 16
+	causeRequestRejected uint8 = 94
 	ratTypeWLAN          uint8 = 3
 	pdnTypeIPv4          uint8 = 1
 	ifaceS2aTWANGTPU     uint8 = 34
@@ -142,12 +144,36 @@ func parseChargingCharacteristicsHex(s string) (uint16, error) {
 	return uint16(v), nil
 }
 
-func servingNetworkIE(realm string) (gtpv2IE, bool) {
-	mcc, mnc, ok := plmnFromRealm(realm)
-	if !ok {
-		return gtpv2IE{}, false
+// servingNetworkIE builds the Serving Network IE. mcc/mnc come from the
+// configuration (the MNC length is explicit there); the realm is only a
+// fallback and always yields a 3-digit MNC.
+func servingNetworkIE(mcc, mnc, realm string) (gtpv2IE, bool) {
+	if len(mcc) != 3 || (len(mnc) != 2 && len(mnc) != 3) {
+		var ok bool
+		mcc, mnc, ok = plmnFromRealm(realm)
+		if !ok {
+			return gtpv2IE{}, false
+		}
 	}
 	return gtpv2IE{Type: ieServingNetwork, Payload: encodePLMN(mcc, mnc)}, true
+}
+
+// twanIdentifierIE builds the TWAN Identifier IE (TS 29.274 8.100) with the
+// SSID and, when known, the BSSID. It returns false without an SSID.
+func twanIdentifierIE(ssid string, bssid net.HardwareAddr) (gtpv2IE, bool) {
+	if ssid == "" || len(ssid) > 32 {
+		return gtpv2IE{}, false
+	}
+	flags := byte(0)
+	if len(bssid) == 6 {
+		flags |= 0x01 // BSSIDI
+	}
+	payload := []byte{flags, byte(len(ssid))}
+	payload = append(payload, ssid...)
+	if flags&0x01 != 0 {
+		payload = append(payload, bssid...)
+	}
+	return gtpv2IE{Type: ieTWANIdentifier, Payload: payload}, true
 }
 
 func ambrIE(uplink, downlink uint32) gtpv2IE {

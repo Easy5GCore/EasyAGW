@@ -63,3 +63,9 @@ Run one node active and one standby. The role comes from a role file (`active` o
 ## Status
 
 The upstream project is under active development and lab validation; EasyAGW inherits that status. Pull requests are not sent upstream from this fork.
+
+## Notes
+
+- `wifi_mode: native_ims` is experimental and for lab clients: phones have no WLCP, so they will not use it. The product path is `internet_via_epdg` (internet over Wi-Fi, VoWiFi through the ePDG).
+- Set `twag.mcc` and `twag.mnc` explicitly (the MNC length cannot be read from the realm).
+- The PGW can tear a session down with a Delete Bearer Request; the gateway answers it, releases the session and disconnects the client at the AP. Dedicated bearers (Create/Update Bearer Request) are rejected.

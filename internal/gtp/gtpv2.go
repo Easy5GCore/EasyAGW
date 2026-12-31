@@ -16,6 +16,12 @@ const (
 	gtpv2CreateSessionResp uint8 = 33
 	gtpv2DeleteSessionReq  uint8 = 36
 	gtpv2DeleteSessionResp uint8 = 37
+	gtpv2CreateBearerReq   uint8 = 95
+	gtpv2CreateBearerResp  uint8 = 96
+	gtpv2UpdateBearerReq   uint8 = 97
+	gtpv2UpdateBearerResp  uint8 = 98
+	gtpv2DeleteBearerReq   uint8 = 99
+	gtpv2DeleteBearerResp  uint8 = 100
 
 	minGTPv2Sequence uint32 = 0x000001
 	maxGTPv2Sequence uint32 = 0x7fffff

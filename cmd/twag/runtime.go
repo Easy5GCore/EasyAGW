@@ -180,15 +180,7 @@ func releaseSession(ctx context.Context, sm *session.Manager, lc *lifecycle.Serv
 }
 
 func tombstoneFromSession(s *session.Session) *session.RecoveryTombstone {
-	t := &session.RecoveryTombstone{
-		IMSI: s.IMSI, APN: s.APN, OldSubscriberIP: s.SubscriberIP, OldSessionID: s.ID, OriginalUsername: s.Username,
-		EAPIdentity: s.EAPIdentity, NASIP: s.NASIP, NASIdentifier: s.NASIdentifier, AcctSessionID: s.AcctSessionID,
-		CallingStationID: s.CallingStationID, CalledStationID: s.CalledStationID, Class: s.RadiusClass, Reason: "operator release",
-	}
-	if hw, err := net.ParseMAC(s.MACAddress); err == nil {
-		t.MAC = hw
-	}
-	return t
+	return s.Tombstone("operator release")
 }
 
 func dmResult(err error, nasIP string) string {

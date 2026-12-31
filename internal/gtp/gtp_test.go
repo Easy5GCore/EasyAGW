@@ -510,12 +510,13 @@ func TestCreateSessionRequestUsesS2aTWANFTEIDs(t *testing.T) {
 	encoded, err := msg.encode()
 	if err != nil {
 		t.Fatalf("encode create session: %v", err)
+		// PDN Type (never sent on S2a) and the zero APN-AMBR are no longer in the request.
 	}
-	if len(encoded) != 167 {
-		t.Fatalf("CSR packet length = %d, want 167", len(encoded))
+	if len(encoded) != 150 {
+		t.Fatalf("CSR packet length = %d, want 150", len(encoded))
 	}
-	if got := int(encoded[2])<<8 | int(encoded[3]); got != 163 {
-		t.Fatalf("CSR length field = %d, want 163", got)
+	if got := int(encoded[2])<<8 | int(encoded[3]); got != 146 {
+		t.Fatalf("CSR length field = %d, want 146", got)
 	}
 	decoded, err := decodeGTPv2Message(encoded)
 	if err != nil {

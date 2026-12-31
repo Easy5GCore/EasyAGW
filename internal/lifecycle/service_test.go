@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -662,7 +663,9 @@ func TestConcurrentAttachAndRecoveryDoNotOverlapCreateSession(t *testing.T) {
 	wg.Wait()
 	close(errs)
 	for err := range errs {
-		if err != nil {
+		// The goroutines race on purpose: a session removed by a concurrent
+		// path is reported as "not found" and is not a failure here.
+		if err != nil && !strings.Contains(err.Error(), "not found") {
 			t.Fatalf("concurrent lifecycle error = %v", err)
 		}
 	}

@@ -35,6 +35,8 @@ type AttachRequest struct {
 	CalledStationID  string `json:"called_station_id,omitempty"`
 	SSID             string `json:"ssid,omitempty"`
 	WiFiMode         string `json:"wifi_mode,omitempty"`
+	AMBRUplinkKbps   uint32 `json:"-"`
+	AMBRDownlinkKbps uint32 `json:"-"`
 	NASIP            string `json:"nas_ip,omitempty"`
 	NASIdentifier    string `json:"nas_identifier,omitempty"`
 	AcctSessionID    string `json:"acct_session_id,omitempty"`
@@ -83,6 +85,8 @@ type EAPRequest struct {
 	CalledStationID  string
 	SSID             string
 	WiFiMode         string
+	AMBRUplinkKbps   uint32
+	AMBRDownlinkKbps uint32
 	NASIP            string
 	NASIdentifier    string
 	AcctSessionID    string
@@ -215,9 +219,14 @@ func (s *Service) resolvePolicy(req AttachRequest) AttachRequest {
 	if req.SSID == "" {
 		req.SSID = config.SSIDFromCalledStationID(req.CalledStationID)
 	}
-	if req.WiFiMode == "" && s.policy != nil {
+	if s.policy != nil {
 		if p, ok := s.policy(req.CalledStationID); ok {
-			req.WiFiMode = p.WiFiMode
+			if req.WiFiMode == "" {
+				req.WiFiMode = p.WiFiMode
+			}
+			if req.AMBRUplinkKbps == 0 && req.AMBRDownlinkKbps == 0 {
+				req.AMBRUplinkKbps, req.AMBRDownlinkKbps = p.AMBRUplinkKbps, p.AMBRDownlinkKbps
+			}
 		}
 	}
 	if req.WiFiMode == "" {
@@ -274,6 +283,8 @@ func (s *Service) Attach(ctx context.Context, req AttachRequest) (*AttachRespons
 		Realm:            req.Realm,
 		SSID:             req.SSID,
 		WiFiMode:         req.WiFiMode,
+		AMBRUplinkKbps:   req.AMBRUplinkKbps,
+		AMBRDownlinkKbps: req.AMBRDownlinkKbps,
 		Username:         req.Username,
 		EAPIdentity:      req.EAPIdentity,
 		CallingStationID: req.CallingStationID,
@@ -409,6 +420,8 @@ func (s *Service) AttachAuthorized(ctx context.Context, req AttachRequest, auth 
 		Realm:            req.Realm,
 		SSID:             req.SSID,
 		WiFiMode:         req.WiFiMode,
+		AMBRUplinkKbps:   req.AMBRUplinkKbps,
+		AMBRDownlinkKbps: req.AMBRDownlinkKbps,
 		Username:         req.Username,
 		EAPIdentity:      req.EAPIdentity,
 		CallingStationID: req.CallingStationID,
@@ -551,6 +564,8 @@ func (s *Service) exchangeEAP(ctx context.Context, req EAPRequest) (*EAPResponse
 		CalledStationID:  req.CalledStationID,
 		SSID:             req.SSID,
 		WiFiMode:         req.WiFiMode,
+		AMBRUplinkKbps:   req.AMBRUplinkKbps,
+		AMBRDownlinkKbps: req.AMBRDownlinkKbps,
 		NASIP:            req.NASIP,
 		NASIdentifier:    req.NASIdentifier,
 		AcctSessionID:    req.AcctSessionID,
@@ -1601,6 +1616,8 @@ func (s *Service) HandlePGWInitiatedDelete(ctx context.Context, gtpcTEID uint32)
 		return
 	}
 	reason := "PGW-initiated bearer/session deletion"
+	dmSent := s.cfg.Recovery.Enabled && s.cfg.Recovery.RadiusDisconnect.Enabled && s.dynamicAuthorizer != nil
+	forced := sess.Tombstone(reason)
 	recovering, err := s.sessions.MarkRecovering(sess.ID, reason)
 	if err == nil && recovering != nil {
 		sess = recovering
@@ -1611,6 +1628,16 @@ func (s *Service) HandlePGWInitiatedDelete(ctx context.Context, gtpcTEID uint32)
 		}
 	}
 	_, _ = s.detachSessionLocked(ctx, sess)
+	if !dmSent {
+		// The UE must leave the AP even when session recovery is off.
+		if d, ok := s.dynamicAuthorizer.(interface {
+			Disconnect(context.Context, *session.RecoveryTombstone) error
+		}); ok && forced.NASIP != "" {
+			if err := d.Disconnect(ctx, forced); err != nil {
+				s.log.Warn("RADIUS Disconnect after PGW-initiated delete failed", "imsi", sess.IMSI, "error", err)
+			}
+		}
+	}
 }
 
 func (s *Service) HandleAAAInitiatedDisconnect(ctx context.Context, imsi, sessionID string) error {

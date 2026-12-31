@@ -3,6 +3,10 @@
 twag:
   name: agw-a
   realm: epc.mnc001.mcc001.3gppnetwork.org
+  # Home PLMN for the S2a Serving Network IE. The MNC length is explicit
+  # ("01" = 2 digits); the realm label mnc001 cannot express that.
+  mcc: "001"
+  mnc: "01"
 
 logging:
   level: info
@@ -36,11 +40,12 @@ radius:
   dynamic_authorization: {default_port: 3799}
 
 # LIVE. SSID policy: the SSID is taken from Called-Station-Id ("AA-BB-CC-DD-EE-FF:Hotspot").
+# ambr_uplink_kbps / ambr_downlink_kbps: APN-AMBR for the SSID (0 = gtp.apn_ambr_*).
 # wifi_mode:
 #   internet_via_epdg  internet on the Wi-Fi pool APN; VoWiFi goes through the ePDG
-#   native_ims         IMS APN over S2a, Create Session carries a PCO asking for P-CSCF and DNS
+#   native_ims         EXPERIMENTAL, lab clients only (no WLCP, phones will not use it). IMS APN over S2a, Create Session carries a PCO asking for P-CSCF and DNS
 ssids:
-  - {ssid: Hotspot,  apn: wifi, wifi_mode: internet_via_epdg, vlan_id: 60}
+  - {ssid: Hotspot,  apn: wifi, wifi_mode: internet_via_epdg, vlan_id: 60, ambr_uplink_kbps: 50000, ambr_downlink_kbps: 100000}
   - {ssid: IMS-WiFi, apn: ims,  wifi_mode: native_ims}
   - {ssid: "*",      apn: wifi, wifi_mode: internet_via_epdg}   # fallback
 
@@ -60,6 +65,9 @@ gtp:
   remote_pgw_gtpc_ip: 198.51.100.37
   remote_pgw_gtpu_ip: 198.51.100.37
   apn: wifi                       # fallback only; the SSID policy APN wins
+  restart_counter_file: /var/lib/easyagw/restart-counter   # GTP-C Recovery value, +1 at every start
+  apn_ambr_uplink_kbps: 1000000   # default APN-AMBR; both 0 omits the IE
+  apn_ambr_downlink_kbps: 1000000
   kernel_interface: gtp0
 
 routing:

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -225,5 +227,155 @@ func TestCreateSessionTimeoutRecordsFailureMetric(t *testing.T) {
 	}
 	if metrics.Default.Value("easyagw_s2a_create_total", "error", "timeout") != before+1 {
 		t.Fatal("timeout not counted")
+	}
+}
+
+func TestServingNetworkUsesConfiguredMNCLength(t *testing.T) {
+	ie, ok := servingNetworkIE("001", "01", "epc.mnc001.mcc001.3gppnetwork.org")
+	if !ok || !bytes.Equal(ie.Payload, []byte{0x00, 0xf1, 0x10}) {
+		t.Fatalf("2-digit MNC payload = % x ok=%v", ie.Payload, ok)
+	}
+	ie, _ = servingNetworkIE("310", "260", "")
+	if !bytes.Equal(ie.Payload, []byte{0x13, 0x00, 0x62}) {
+		t.Fatalf("3-digit MNC payload = % x", ie.Payload)
+	}
+	// realm fallback when nothing is configured: 3-digit MNC
+	ie, ok = servingNetworkIE("", "", "epc.mnc260.mcc310.3gppnetwork.org")
+	if !ok || !bytes.Equal(ie.Payload, []byte{0x13, 0x00, 0x62}) {
+		t.Fatalf("realm fallback = % x ok=%v", ie.Payload, ok)
+	}
+}
+
+func TestCreateSessionRequestFields(t *testing.T) {
+	client := &GTPClient{cfg: config.PGWConfig{LocalGTPCIP: "203.0.113.52", LocalGTPUIP: "203.0.113.52", APN: "internet",
+		ServingMCC: "001", ServingMNC: "01", APNAMBRUplinkKbps: 500, APNAMBRDownlinkKbps: 900}, restart: 7}
+	sess := session.Session{IMSI: "001010000000001", CalledStationID: "AA-BB-CC-DD-EE-FF:Hotspot", SSID: "Hotspot"}
+	ies := payloadIEs(t, client, &sess)
+	if _, ok := findIE(ies, iePDNType, 0); ok {
+		t.Fatal("PDN Type must not be sent on S2a")
+	}
+	if r, _ := findIE(ies, ieRecovery, 0); len(r.Payload) != 1 || r.Payload[0] != 7 {
+		t.Fatalf("recovery = % x", r.Payload)
+	}
+	if sn, _ := findIE(ies, ieServingNetwork, 0); !bytes.Equal(sn.Payload, []byte{0x00, 0xf1, 0x10}) {
+		t.Fatalf("serving network = % x", sn.Payload)
+	}
+	if a, ok := findIE(ies, ieAMBR, 0); !ok || !bytes.Equal(a.Payload, []byte{0, 0, 1, 0xf4, 0, 0, 3, 0x84}) {
+		t.Fatalf("default AMBR = % x", a.Payload)
+	}
+	tw, ok := findIE(ies, ieTWANIdentifier, 0)
+	want := append([]byte{0x01, 7}, []byte("Hotspot")...)
+	want = append(want, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff)
+	if !ok || !bytes.Equal(tw.Payload, want) {
+		t.Fatalf("TWAN identifier = % x", tw.Payload)
+	}
+	// per-SSID AMBR wins; both zero omits the IE
+	sess.AMBRUplinkKbps, sess.AMBRDownlinkKbps = 10, 20
+	if a, _ := findIE(payloadIEs(t, client, &sess), ieAMBR, 0); !bytes.Equal(a.Payload, []byte{0, 0, 0, 10, 0, 0, 0, 20}) {
+		t.Fatalf("SSID AMBR = % x", a.Payload)
+	}
+	client.cfg.APNAMBRUplinkKbps, client.cfg.APNAMBRDownlinkKbps = 0, 0
+	sess.AMBRUplinkKbps, sess.AMBRDownlinkKbps = 0, 0
+	if _, ok := findIE(payloadIEs(t, client, &sess), ieAMBR, 0); ok {
+		t.Fatal("AMBR must be omitted when both are zero")
+	}
+}
+
+func TestRestartCounterPersistsAndIncrements(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "sub", "counter")
+	log := slog.New(slog.DiscardHandler)
+	a, b, c := nextRestartCounter(f, log), nextRestartCounter(f, log), nextRestartCounter(f, log)
+	if a != 1 || b != 2 || c != 3 {
+		t.Fatalf("counters = %d %d %d", a, b, c)
+	}
+	_ = os.WriteFile(f, []byte("255\n"), 0o644)
+	if got := nextRestartCounter(f, log); got != 0 {
+		t.Fatalf("wraps to 0, got %d", got)
+	}
+}
+
+func bearerClient(t *testing.T) (*GTPClient, *net.UDPConn, *net.UDPAddr, chan uint32) {
+	t.Helper()
+	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() }) //nolint:errcheck
+	client, err := newGTP(config.PGWConfig{LocalGTPCIP: "127.0.0.1", LocalGTPUIP: "127.0.0.1", RemotePGWGTPCIP: "127.0.0.1", RemotePGWGTPUIP: "127.0.0.1"},
+		config.GTPEchoConfig{}, slog.New(slog.DiscardHandler), conn.LocalAddr().(*net.UDPAddr).Port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { client.Close() }) //nolint:errcheck
+	got := make(chan uint32, 1)
+	client.SetNetworkDeleteHandler(func(_ context.Context, teid uint32) { got <- teid })
+	client.rememberTEID(0x1001, 0x2002)
+	return client, conn, client.conn.LocalAddr().(*net.UDPAddr), got
+}
+
+func TestDeleteBearerRequestDefaultBearerTearsDown(t *testing.T) {
+	_, conn, local, got := bearerClient(t)
+	req := gtpv2Message{Type: gtpv2DeleteBearerReq, HasTEID: true, TEID: 0x1001, Sequence: 9,
+		Payload: encodeIEs(uint8IE(ieEBI, 5))}
+	writeGTPv2ToUDP(t, conn, local, req)
+	resp, _ := readGTPv2FromUDP(t, conn)
+	if resp.Type != gtpv2DeleteBearerResp || resp.Sequence != 9 || resp.TEID != 0x2002 {
+		t.Fatalf("response = %+v", resp)
+	}
+	ies, _ := decodeIEs(resp.Payload)
+	if c, _ := findIE(ies, ieCause, 0); c.Payload[0] != causeRequestAccepted {
+		t.Fatalf("cause = %d", c.Payload[0])
+	}
+	if l, ok := findIE(ies, ieEBI, 0); !ok || l.Payload[0] != 5 {
+		t.Fatal("response must echo the LBI")
+	}
+	select {
+	case teid := <-got:
+		if teid != 0x2002 {
+			t.Fatalf("handler got TEID 0x%x, want the PGW TEID 0x2002", teid)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("session teardown handler not called")
+	}
+}
+
+func TestDeleteBearerRequestDedicatedBearerRejected(t *testing.T) {
+	_, conn, local, got := bearerClient(t)
+	writeGTPv2ToUDP(t, conn, local, gtpv2Message{Type: gtpv2DeleteBearerReq, HasTEID: true, TEID: 0x1001, Sequence: 3,
+		Payload: encodeIEs(gtpv2IE{Type: ieEBI, Instance: 1, Payload: []byte{6}})})
+	resp, _ := readGTPv2FromUDP(t, conn)
+	ies, _ := decodeIEs(resp.Payload)
+	if resp.Type != gtpv2DeleteBearerResp || ies[0].Payload[0] != 64 {
+		t.Fatalf("resp type %d cause % x", resp.Type, ies[0].Payload)
+	}
+	select {
+	case <-got:
+		t.Fatal("a dedicated bearer must not tear the session down")
+	case <-time.After(150 * time.Millisecond):
+	}
+}
+
+func TestCreateAndUpdateBearerRequestsAreRejected(t *testing.T) {
+	_, conn, local, _ := bearerClient(t)
+	bc := gtpv2IE{Type: ieBearerContext, Payload: encodeIEs(uint8IE(ieEBI, 0))}
+	for _, tc := range []struct{ req, resp uint8 }{{gtpv2CreateBearerReq, gtpv2CreateBearerResp}, {gtpv2UpdateBearerReq, gtpv2UpdateBearerResp}} {
+		writeGTPv2ToUDP(t, conn, local, gtpv2Message{Type: tc.req, HasTEID: true, TEID: 0x1001, Sequence: 4, Payload: encodeIEs(bc)})
+		resp, _ := readGTPv2FromUDP(t, conn)
+		ies, _ := decodeIEs(resp.Payload)
+		if resp.Type != tc.resp || resp.Sequence != 4 || ies[0].Payload[0] != causeRequestRejected {
+			t.Fatalf("req %d: resp type %d cause % x", tc.req, resp.Type, ies[0].Payload)
+		}
+	}
+}
+
+func TestInboundDeleteSessionRequestUsesPGWTEID(t *testing.T) {
+	_, conn, local, got := bearerClient(t)
+	writeGTPv2ToUDP(t, conn, local, gtpv2Message{Type: gtpv2DeleteSessionReq, HasTEID: true, TEID: 0x1001, Sequence: 5})
+	resp, _ := readGTPv2FromUDP(t, conn)
+	if resp.Type != gtpv2DeleteSessionResp || resp.TEID != 0x2002 {
+		t.Fatalf("resp = %+v", resp)
+	}
+	if teid := <-got; teid != 0x2002 {
+		t.Fatalf("handler TEID 0x%x", teid)
 	}
 }

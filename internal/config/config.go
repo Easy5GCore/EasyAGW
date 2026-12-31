@@ -39,6 +39,11 @@ type Config struct {
 type TWAGConfig struct {
 	Name  string `yaml:"name"`
 	Realm string `yaml:"realm"`
+	// MCC and MNC are the home PLMN used for the S2a Serving Network IE.
+	// The MNC length is explicit: "01" is a 2-digit MNC, "001" a 3-digit one
+	// (the realm label mnc001 cannot tell them apart).
+	MCC string `yaml:"mcc"`
+	MNC string `yaml:"mnc"`
 }
 
 type LoggingConfig struct {
@@ -156,19 +161,29 @@ type IPAMConfig struct {
 }
 
 type GTPConfig struct {
-	LocalGTPCIP             string            `yaml:"local_gtpc_ip"`
-	LocalGTPUIP             string            `yaml:"local_gtpu_ip"`
-	RemotePGWGTPCIP         string            `yaml:"remote_pgw_gtpc_ip"`
-	RemotePGWGTPUIP         string            `yaml:"remote_pgw_gtpu_ip"`
-	APN                     string            `yaml:"apn"`
-	ChargingCharacteristics string            `yaml:"charging_characteristics"`
-	KernelInterface         string            `yaml:"kernel_interface"`
-	Echo                    GTPEchoConfig     `yaml:"echo"`
-	ControlEcho             GTPEchoConfig     `yaml:"control_echo"`
-	UserEcho                GTPUserEchoConfig `yaml:"user_echo"`
-	legacyEchoSet           bool
-	controlEchoSet          bool
-	userEchoSet             bool
+	LocalGTPCIP             string `yaml:"local_gtpc_ip"`
+	LocalGTPUIP             string `yaml:"local_gtpu_ip"`
+	RemotePGWGTPCIP         string `yaml:"remote_pgw_gtpc_ip"`
+	RemotePGWGTPUIP         string `yaml:"remote_pgw_gtpu_ip"`
+	APN                     string `yaml:"apn"`
+	ChargingCharacteristics string `yaml:"charging_characteristics"`
+	KernelInterface         string `yaml:"kernel_interface"`
+	// RestartCounterFile persists the GTP-C Recovery restart counter; it is
+	// incremented at every start so the PGW can detect a TWAG restart.
+	RestartCounterFile string `yaml:"restart_counter_file"`
+	// APNAMBRUplinkKbps/DownlinkKbps are the default APN-AMBR sent in Create
+	// Session (kbps). Both 0 omits the IE. An SSID policy can override them.
+	APNAMBRUplinkKbps   uint32 `yaml:"apn_ambr_uplink_kbps"`
+	APNAMBRDownlinkKbps uint32 `yaml:"apn_ambr_downlink_kbps"`
+	// ServingMCC/MNC are filled from twag.mcc/mnc.
+	ServingMCC     string            `yaml:"-"`
+	ServingMNC     string            `yaml:"-"`
+	Echo           GTPEchoConfig     `yaml:"echo"`
+	ControlEcho    GTPEchoConfig     `yaml:"control_echo"`
+	UserEcho       GTPUserEchoConfig `yaml:"user_echo"`
+	legacyEchoSet  bool
+	controlEchoSet bool
+	userEchoSet    bool
 }
 
 func (g *GTPConfig) UnmarshalYAML(value *yaml.Node) error {
@@ -329,7 +344,7 @@ func Default() *Config {
 				AuthApplicationID: STaAuthApplicationID,
 			},
 		},
-		GTP:       GTPConfig{ChargingCharacteristics: "0800", KernelInterface: "gtp0", ControlEcho: GTPEchoConfig{Enabled: true, IntervalSeconds: MinGTPEchoIntervalSeconds, TimeoutSeconds: 5, MaxFailures: 3, StartupProbe: true}, UserEcho: GTPUserEchoConfig{Mode: "kernel_netlink", IntervalSeconds: MinGTPEchoIntervalSeconds, TimeoutSeconds: 5, MaxFailures: 3}},
+		GTP:       GTPConfig{RestartCounterFile: "/var/lib/easyagw/restart-counter", APNAMBRUplinkKbps: 1000000, APNAMBRDownlinkKbps: 1000000, ChargingCharacteristics: "0800", KernelInterface: "gtp0", ControlEcho: GTPEchoConfig{Enabled: true, IntervalSeconds: MinGTPEchoIntervalSeconds, TimeoutSeconds: 5, MaxFailures: 3, StartupProbe: true}, UserEcho: GTPUserEchoConfig{Mode: "kernel_netlink", IntervalSeconds: MinGTPEchoIntervalSeconds, TimeoutSeconds: 5, MaxFailures: 3}},
 		Recovery:  RecoveryConfig{Enabled: true, ReasonGTPUError: true, RecoveryWindowSeconds: 60, StaleClientGraceSeconds: 10, CleanupOnDuplicateAttach: true, AllowSameMACReattach: true, RejectOldDHCPIP: true, DHCPStaleRequestAction: "nak", RadiusDisconnect: RadiusDisconnectConfig{NASPort: 3799, TimeoutSeconds: 3, Retries: 2, RequestType: "disconnect", AccountingStopTimeoutSeconds: 10, FallbackToRecoveryTombstone: true}, AccountingStartRecovery: AccountingStartRecoveryConfig{Enabled: true, CooldownSeconds: 10, MaxAttemptsPerMinute: 3}},
 		Lifecycle: LifecycleConfig{DuplicateAttachPolicy: "reuse_existing", DuplicateAttachCleanupTimeoutSeconds: 5, SuppressDuplicateCreateSession: true, PerSubscriberLockTimeoutSeconds: 10, PostActivationValidation: PostActivationValidationConfig{Enabled: true, FailAction: "trigger_recovery"}},
 		Routing:   RoutingConfig{InstallRoutes: true},

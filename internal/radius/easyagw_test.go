@@ -221,3 +221,19 @@ func TestStopMakesRunningFalse(t *testing.T) {
 	a, b := s.ListenAddrs()
 	_, _ = a, b
 }
+
+func TestIMSIFromNAIBareAndDecorated(t *testing.T) {
+	for in, want := range map[string]string{
+		"001010000000001@wlan.mnc001.mcc001.3gppnetwork.org":  "001010000000001", // bare IMSI starting with 0
+		"0001010000000001@wlan.mnc001.mcc001.3gppnetwork.org": "001010000000001", // EAP-AKA prefix 0
+		"6001010000000001@wlan.mnc001.mcc001.3gppnetwork.org": "001010000000001", // EAP-AKA' prefix 6
+		"6311435000070571@wlan.mnc435.mcc311.3gppnetwork.org": "311435000070571",
+		"311435000070571@wlan.mnc435.mcc311.3gppnetwork.org":  "311435000070571",
+		"001010000000001": "001010000000001",
+		"anonymous@x":     "",
+	} {
+		if got := imsiFromNAI(in); got != want {
+			t.Errorf("imsiFromNAI(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

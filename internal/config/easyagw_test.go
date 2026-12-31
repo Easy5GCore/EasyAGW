@@ -194,3 +194,30 @@ func TestEasyAGWExampleLoads(t *testing.T) {
 		t.Fatalf("example parsed wrong: %+v", cfg)
 	}
 }
+
+func TestPLMNConfigValidationAndRealmFallback(t *testing.T) {
+	base := func() *Config {
+		cfg, err := Load(filepath.Join("..", "..", "examples", "easyagw.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	cfg := base()
+	if cfg.GTP.ServingMCC != "001" || cfg.GTP.ServingMNC != "01" {
+		t.Fatalf("serving PLMN = %s/%s", cfg.GTP.ServingMCC, cfg.GTP.ServingMNC)
+	}
+	if cfg.GTP.APNAMBRUplinkKbps != 1000000 || cfg.SSIDs[0].AMBRDownlinkKbps != 100000 {
+		t.Fatalf("AMBR not parsed: %+v", cfg.SSIDs[0])
+	}
+	for _, bad := range []struct{ mcc, mnc string }{{"001", ""}, {"", "01"}, {"01", "01"}, {"001", "1"}, {"001", "0a"}} {
+		c := base()
+		c.TWAG.MCC, c.TWAG.MNC = bad.mcc, bad.mnc
+		if err := c.Validate(); err == nil {
+			t.Errorf("mcc=%q mnc=%q accepted", bad.mcc, bad.mnc)
+		}
+	}
+	if mcc, mnc, ok := realmPLMN("epc.mnc260.mcc310.3gppnetwork.org"); !ok || mcc != "310" || mnc != "260" {
+		t.Fatalf("realmPLMN = %s %s %v", mcc, mnc, ok)
+	}
+}

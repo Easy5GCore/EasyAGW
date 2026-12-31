@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -53,6 +56,10 @@ type GTPClient struct {
 	lastEchoLatency         time.Duration
 	echoWatchdogStarted     atomic.Bool
 	networkDeleteHandler    func(context.Context, uint32)
+	restart                 uint8
+
+	teidMu        sync.Mutex
+	remoteByLocal map[uint32]uint32 // our GTP-C TEID -> PGW GTP-C TEID
 }
 
 type CreateSessionResult struct {
@@ -120,6 +127,9 @@ func newGTP(cfg config.PGWConfig, echoCfg config.GTPEchoConfig, log *slog.Logger
 		pending:    make(map[uint32]*gtpcTransaction),
 		closeCh:    make(chan struct{}),
 		peerHealth: PeerHealthUnknown,
+		restart:    nextRestartCounter(cfg.RestartCounterFile, log),
+
+		remoteByLocal: make(map[uint32]uint32),
 	}
 	c.nextTEID.Store(uint32(time.Now().UnixNano()))
 	log.Info("GTP-C PGW client initialized",
@@ -188,6 +198,7 @@ func (c *GTPClient) CreateSession(ctx context.Context, sess *session.Session) (*
 		return nil, err
 	}
 	metrics.S2aCreateTotal.Inc("ok", CauseName(cause))
+	c.rememberTEID(localGTPC, result.GTPCTEID)
 	c.log.Info("GTP-C Create Session Response received",
 		"session_id", sess.ID,
 		"imsi", sess.IMSI,
@@ -216,6 +227,33 @@ func createFailureCause(err error) string {
 	default:
 		return "error"
 	}
+}
+
+// nextRestartCounter reads, increments and stores the persistent GTP-C restart
+// counter. Without a usable file it falls back to the clock so that two
+// starts still differ.
+func nextRestartCounter(path string, log *slog.Logger) uint8 {
+	fallback := uint8(time.Now().Unix())
+	if path == "" {
+		return fallback
+	}
+	var cur uint8
+	if b, err := os.ReadFile(path); err == nil {
+		if v, err := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 8); err == nil {
+			cur = uint8(v)
+		}
+	}
+	next := cur + 1
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err == nil {
+		err = os.WriteFile(path, []byte(strconv.Itoa(int(next))+"\n"), 0o644)
+		if err == nil {
+			return next
+		}
+	}
+	if log != nil {
+		log.Warn("GTP-C restart counter file not writable; using a clock-based value", "file", path)
+	}
+	return fallback
 }
 
 func normalizeEchoConfig(cfg config.GTPEchoConfig, log *slog.Logger) config.GTPEchoConfig {
@@ -276,6 +314,7 @@ func (c *GTPClient) DeleteSession(ctx context.Context, sess *session.Session) er
 		return &GTPError{Operation: "GTP-C Delete Session", Cause: cause}
 	}
 	metrics.S2aDeleteTotal.Inc("ok")
+	c.forgetRemoteTEID(sess.GTPCTEID)
 	c.log.Info("GTP-C Delete Session Response received", "session_id", sess.ID, "imsi", sess.IMSI, "gtp_cause", cause)
 	return nil
 }
@@ -440,7 +479,7 @@ func (c *GTPClient) echo(ctx context.Context) (uint32, time.Duration, error) {
 	start := time.Now()
 	resp, err := c.doTransaction(ctx, gtpv2Message{
 		Type:    gtpv2EchoRequest,
-		Payload: recoveryIE(0).encode(),
+		Payload: recoveryIE(c.restart).encode(),
 	}, gtpv2EchoResponse, "Echo")
 	if err != nil {
 		return 0, 0, err
@@ -616,6 +655,14 @@ func (c *GTPClient) handleIncomingGTPv2(packet []byte, peer *net.UDPAddr) {
 		c.handleInboundDeleteSessionRequest(msg, peer)
 		return
 	}
+	switch msg.Type {
+	case gtpv2DeleteBearerReq:
+		c.handleInboundDeleteBearerRequest(msg, peer)
+		return
+	case gtpv2CreateBearerReq, gtpv2UpdateBearerReq:
+		c.rejectInboundBearerRequest(msg, peer)
+		return
+	}
 
 	tx, pendingCount, pendingSeq, pendingOp := c.lookupTransaction(msg.Sequence)
 	if tx == nil {
@@ -670,7 +717,7 @@ func (c *GTPClient) handleInboundEchoRequest(msg gtpv2Message, peer *net.UDPAddr
 	resp := gtpv2Message{
 		Type:     gtpv2EchoResponse,
 		Sequence: msg.Sequence,
-		Payload:  recoveryIE(0).encode(),
+		Payload:  recoveryIE(c.restart).encode(),
 	}
 	encoded, err := resp.encode()
 	if err != nil {
@@ -698,10 +745,11 @@ func (c *GTPClient) handleInboundDeleteSessionRequest(msg gtpv2Message, peer *ne
 		"gtpc_teid", msg.TEID,
 		"action", "cleanup_and_radius_disconnect",
 	)
+	remoteTEID := c.remoteTEIDFor(msg.TEID)
 	resp := gtpv2Message{
 		Type:     gtpv2DeleteSessionResp,
 		HasTEID:  true,
-		TEID:     msg.TEID,
+		TEID:     remoteTEID,
 		Sequence: msg.Sequence,
 		Payload:  gtpv2IE{Type: ieCause, Payload: []byte{causeRequestAccepted, 0}}.encode(),
 	}
@@ -715,7 +763,125 @@ func (c *GTPClient) handleInboundDeleteSessionRequest(msg gtpv2Message, peer *ne
 		return
 	}
 	if c.networkDeleteHandler != nil {
-		go c.networkDeleteHandler(context.Background(), msg.TEID)
+		go c.networkDeleteHandler(context.Background(), remoteTEID)
+	}
+	c.forgetRemoteTEID(remoteTEID)
+}
+
+func (c *GTPClient) rememberTEID(local, remote uint32) {
+	c.teidMu.Lock()
+	c.remoteByLocal[local] = remote
+	c.teidMu.Unlock()
+}
+
+// remoteTEIDFor maps the TEID of an inbound request header (our GTP-C TEID) to
+// the PGW's GTP-C TEID, which is what a response header and the session table
+// use. An unknown value is returned unchanged.
+func (c *GTPClient) remoteTEIDFor(local uint32) uint32 {
+	c.teidMu.Lock()
+	defer c.teidMu.Unlock()
+	if r, ok := c.remoteByLocal[local]; ok {
+		return r
+	}
+	return local
+}
+
+func (c *GTPClient) hasLocalTEID(local uint32) bool {
+	c.teidMu.Lock()
+	defer c.teidMu.Unlock()
+	_, ok := c.remoteByLocal[local]
+	return ok
+}
+
+func (c *GTPClient) forgetRemoteTEID(remote uint32) {
+	c.teidMu.Lock()
+	defer c.teidMu.Unlock()
+	for l, r := range c.remoteByLocal {
+		if r == remote {
+			delete(c.remoteByLocal, l)
+		}
+	}
+}
+
+// handleInboundDeleteBearerRequest answers a PGW-initiated Delete Bearer
+// Request (TS 29.274 7.2.9.2). With a Linked EBI (LBI, instance 0) the whole
+// PDN connection is released: answer, tear the session down. Dedicated bearers
+// (EBI list, instance 1) are never created by this gateway: answer
+// "context not found" for them.
+func (c *GTPClient) handleInboundDeleteBearerRequest(msg gtpv2Message, peer *net.UDPAddr) {
+	ies, err := decodeIEs(msg.Payload)
+	if err != nil {
+		c.log.Warn("GTP-C Delete Bearer Request decode failed", "error", err)
+		c.sendBearerResponse(msg, peer, gtpv2DeleteBearerResp, 65, nil) // invalid message format
+		return
+	}
+	remoteTEID := c.remoteTEIDFor(msg.TEID)
+	if lbi, ok := findIE(ies, ieEBI, 0); ok && len(lbi.Payload) > 0 {
+		known := c.hasLocalTEID(msg.TEID) || msg.TEID == 0 || remoteTEID != msg.TEID
+		cause := causeRequestAccepted
+		if !known && c.networkDeleteHandler == nil {
+			cause = 64
+		}
+		c.log.Warn("PGW-initiated Delete Bearer Request (default bearer) received",
+			"remote_ip", peer.IP.String(), "gtpc_teid", remoteTEID, "lbi", lbi.Payload[0]&0x0f, "action", "cleanup_and_radius_disconnect")
+		c.sendBearerResponse(msg, peer, gtpv2DeleteBearerResp, cause, []gtpv2IE{{Type: ieEBI, Payload: []byte{lbi.Payload[0] & 0x0f}}})
+		if cause == causeRequestAccepted && c.networkDeleteHandler != nil {
+			go c.networkDeleteHandler(context.Background(), remoteTEID)
+		}
+		c.forgetRemoteTEID(remoteTEID)
+		return
+	}
+	// dedicated bearer(s): none exist here
+	var bearers []gtpv2IE
+	if list, ok := findIE(ies, ieEBI, 1); ok {
+		for _, e := range list.Payload {
+			bearers = append(bearers, gtpv2IE{Type: ieBearerContext, Payload: encodeIEs(uint8IE(ieEBI, e&0x0f), gtpv2IE{Type: ieCause, Payload: []byte{64, 0}})})
+		}
+	}
+	c.log.Info("PGW-initiated Delete Bearer Request for dedicated bearer rejected: none exist", "remote_ip", peer.IP.String())
+	c.sendBearerResponse(msg, peer, gtpv2DeleteBearerResp, 64, bearers)
+}
+
+// rejectInboundBearerRequest answers Create/Update Bearer Request with a
+// rejection instead of staying silent: dedicated bearers are not supported.
+func (c *GTPClient) rejectInboundBearerRequest(msg gtpv2Message, peer *net.UDPAddr) {
+	respType := gtpv2CreateBearerResp
+	name := "Create Bearer Request"
+	if msg.Type == gtpv2UpdateBearerReq {
+		respType, name = gtpv2UpdateBearerResp, "Update Bearer Request"
+	}
+	var bearers []gtpv2IE
+	if ies, err := decodeIEs(msg.Payload); err == nil {
+		for _, ie := range ies {
+			if ie.Type != ieBearerContext {
+				continue
+			}
+			ebi := uint8(0)
+			if kids, err := decodeIEs(ie.Payload); err == nil {
+				if e, ok := findIE(kids, ieEBI, 0); ok && len(e.Payload) > 0 {
+					ebi = e.Payload[0] & 0x0f
+				}
+			}
+			bearers = append(bearers, gtpv2IE{Type: ieBearerContext, Instance: ie.Instance, Payload: encodeIEs(uint8IE(ieEBI, ebi), gtpv2IE{Type: ieCause, Payload: []byte{causeRequestRejected, 0}})})
+		}
+	}
+	c.log.Warn("PGW-initiated "+name+" rejected: dedicated bearers are not supported", "remote_ip", peer.IP.String(), "cause", causeRequestRejected)
+	c.sendBearerResponse(msg, peer, respType, causeRequestRejected, bearers)
+}
+
+func (c *GTPClient) sendBearerResponse(req gtpv2Message, peer *net.UDPAddr, typ uint8, cause uint8, extra []gtpv2IE) {
+	ies := append([]gtpv2IE{{Type: ieCause, Payload: []byte{cause, 0}}}, extra...)
+	resp := gtpv2Message{Type: typ, HasTEID: true, TEID: c.remoteTEIDFor(req.TEID), Sequence: req.Sequence, Payload: encodeIEs(ies...)}
+	encoded, err := resp.encode()
+	if err != nil {
+		c.log.Warn("GTP-C bearer response encode failed", "type", typ, "error", err)
+		return
+	}
+	c.writeMu.Lock()
+	_, err = c.conn.WriteToUDP(encoded, peer)
+	c.writeMu.Unlock()
+	if err != nil {
+		c.log.Warn("GTP-C bearer response send failed", "type", typ, "error", err)
 	}
 }
 
@@ -802,20 +968,18 @@ func (c *GTPClient) createSessionPayload(sess *session.Session, localGTPC, local
 	}
 	ies := []gtpv2IE{
 		bcdIE(ieIMSI, sess.IMSI),
-		recoveryIE(0),
+		recoveryIE(c.restart),
 		apnIE(apn),
 	}
-	if servingNetwork, ok := servingNetworkIE(sess.Realm); ok {
+	if servingNetwork, ok := servingNetworkIE(c.cfg.ServingMCC, c.cfg.ServingMNC, sess.Realm); ok {
 		ies = append(ies, servingNetwork)
 	}
 	ies = append(ies,
 		uint8IE(ieRATType, ratTypeWLAN),
 		fteidIE(0, ifaceS2aTWANGTPC, localGTPC, localGTPCIP),
 		uint8IE(ieSelectionMode, 0),
-		uint8IE(iePDNType, pdnTypeIPv4),
 		paaIE(net.IPv4zero),
 		uint8IE(ieAPNRestriction, 0),
-		ambrIE(0, 0),
 		chargingCharacteristicsIE(0, chargingChars),
 		gtpv2IE{Type: ieBearerContext, Payload: encodeIEs(
 			uint8IE(ieEBI, 5),
@@ -823,6 +987,20 @@ func (c *GTPClient) createSessionPayload(sess *session.Session, localGTPC, local
 			bearerQoSIE(9),
 		)},
 	)
+	ul, dl := sess.AMBRUplinkKbps, sess.AMBRDownlinkKbps
+	if ul == 0 && dl == 0 {
+		ul, dl = c.cfg.APNAMBRUplinkKbps, c.cfg.APNAMBRDownlinkKbps
+	}
+	if ul != 0 || dl != 0 {
+		ies = append(ies, ambrIE(ul, dl))
+	}
+	ssid := sess.SSID
+	if ssid == "" {
+		ssid = config.SSIDFromCalledStationID(sess.CalledStationID)
+	}
+	if twan, ok := twanIdentifierIE(ssid, config.BSSIDFromCalledStationID(sess.CalledStationID)); ok {
+		ies = append(ies, twan)
+	}
 	if sess.WiFiMode == config.WiFiModeNativeIMS {
 		// Native IMS over trusted WLAN: ask the PGW for P-CSCF and DNS addresses.
 		ies = append(ies, pcoRequest())

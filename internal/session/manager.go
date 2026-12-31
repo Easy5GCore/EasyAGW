@@ -18,6 +18,8 @@ type CreateInput struct {
 	Realm            string
 	SSID             string
 	WiFiMode         string
+	AMBRUplinkKbps   uint32
+	AMBRDownlinkKbps uint32
 	Username         string
 	EAPIdentity      string
 	CallingStationID string
@@ -92,6 +94,8 @@ func (m *Manager) Create(input CreateInput) *Session {
 		Realm:            input.Realm,
 		SSID:             input.SSID,
 		WiFiMode:         input.WiFiMode,
+		AMBRUplinkKbps:   input.AMBRUplinkKbps,
+		AMBRDownlinkKbps: input.AMBRDownlinkKbps,
 		Username:         input.Username,
 		EAPIdentity:      input.EAPIdentity,
 		CallingStationID: input.CallingStationID,

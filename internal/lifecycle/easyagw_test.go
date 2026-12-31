@@ -126,3 +126,55 @@ func TestDetachReasonLabelIsBounded(t *testing.T) {
 		}
 	}
 }
+
+type teidPGW struct{ *fakePGW }
+
+func (p *teidPGW) CreateSession(ctx context.Context, s *session.Session) (*pgw.CreateSessionResult, error) {
+	res, err := p.fakePGW.CreateSession(ctx, s)
+	if res != nil {
+		res.GTPCTEID = 0x2002
+	}
+	return res, err
+}
+
+type forcedDM struct{ disconnects []string }
+
+func (f *forcedDM) DisconnectOrCoA(context.Context, *session.RecoveryTombstone) error { return nil }
+func (f *forcedDM) Disconnect(_ context.Context, t *session.RecoveryTombstone) error {
+	f.disconnects = append(f.disconnects, t.IMSI)
+	return nil
+}
+
+func TestPGWInitiatedDeleteSendsDMEvenWithRecoveryOff(t *testing.T) {
+	svc, deps := newTestService(t)
+	svc.cfg.Recovery.Enabled = false
+	dm := &forcedDM{}
+	svc.SetDynamicAuthorizer(dm)
+	svc.pgw = &teidPGW{fakePGW: deps.pgw}
+	resp, err := svc.AttachAuthorized(context.Background(), AttachRequest{
+		IMSI: "001010000000001", MACAddress: "aa:bb:cc:dd:ee:02", APN: "wifi", NASIP: "192.0.2.10",
+	}, nil)
+	if err != nil {
+		t.Fatalf("attach: %v", err)
+	}
+	sess, _ := deps.sessions.Get(resp.SessionID)
+	_ = sess
+	svc.HandlePGWInitiatedDelete(context.Background(), 0x2002)
+	if len(dm.disconnects) != 1 || dm.disconnects[0] != "001010000000001" {
+		t.Fatalf("DM not sent: %v", dm.disconnects)
+	}
+	if _, ok := deps.sessions.Get(resp.SessionID); ok {
+		t.Fatal("session still present")
+	}
+}
+
+func TestResolvePolicyCarriesSSIDAMBR(t *testing.T) {
+	svc, _ := newTestService(t)
+	svc.SetPolicyResolver(func(string) (config.SSIDPolicy, bool) {
+		return config.SSIDPolicy{WiFiMode: config.WiFiModeInternetViaEPDG, AMBRUplinkKbps: 10, AMBRDownlinkKbps: 20}, true
+	})
+	r := svc.resolvePolicy(AttachRequest{CalledStationID: "AA-BB-CC-00-00-01:Hotspot"})
+	if r.AMBRUplinkKbps != 10 || r.AMBRDownlinkKbps != 20 {
+		t.Fatalf("AMBR = %d/%d", r.AMBRUplinkKbps, r.AMBRDownlinkKbps)
+	}
+}

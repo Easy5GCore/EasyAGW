@@ -690,8 +690,10 @@ func (s *Server) eapRequest(packet *radiustransport.Packet, remoteAddr net.Addr)
 	called := rfc2865.CalledStationID_GetString(packet)
 	ssid := config.SSIDFromCalledStationID(called)
 	apn, wifiMode := s.lv().sub.DefaultAPN, config.WiFiModeInternetViaEPDG
+	var ambrUL, ambrDL uint32
 	if policy, ok := config.PolicyFor(s.lv().ssids, ssid); ok {
 		apn, wifiMode = policy.APN, policy.WiFiMode
+		ambrUL, ambrDL = policy.AMBRUplinkKbps, policy.AMBRDownlinkKbps
 	}
 	return lifecycle.EAPRequest{
 		SessionID:        rfc2865.State_GetString(packet),
@@ -703,6 +705,8 @@ func (s *Server) eapRequest(packet *radiustransport.Packet, remoteAddr net.Addr)
 		APN:              apn,
 		SSID:             ssid,
 		WiFiMode:         wifiMode,
+		AMBRUplinkKbps:   ambrUL,
+		AMBRDownlinkKbps: ambrDL,
 		CallingStationID: rfc2865.CallingStationID_GetString(packet),
 		CalledStationID:  called,
 		NASIP:            nasIP,
@@ -784,7 +788,11 @@ func imsiFromNAI(username string) string {
 	//   6311435000070571@wlan.mnc435.mcc311.3gppnetwork.org
 	//
 	// The leading 6 is not part of the IMSI.
-	if len(local) > 1 && (local[0] == '0' || local[0] == '6') && looksLikeIMSI(local[1:]) {
+	//
+	// Only strip when the prefix is really there: a decorated identity is
+	// prefix + a full 15-digit IMSI (16 digits). A bare IMSI that happens to
+	// start with 0 (every 001-01 test IMSI) or 6 must be kept intact.
+	if len(local) == 16 && (local[0] == '0' || local[0] == '6') && looksLikeIMSI(local[1:]) {
 		return local[1:]
 	}
 

@@ -42,6 +42,8 @@ type Session struct {
 	Realm              string    `json:"realm,omitempty"`
 	SSID               string    `json:"ssid,omitempty"`
 	WiFiMode           string    `json:"wifi_mode,omitempty"`
+	AMBRUplinkKbps     uint32    `json:"ambr_uplink_kbps,omitempty"`
+	AMBRDownlinkKbps   uint32    `json:"ambr_downlink_kbps,omitempty"`
 	PCSCF              []string  `json:"pcscf,omitempty"`
 	PCODNS             []string  `json:"pco_dns,omitempty"`
 	Username           string    `json:"username,omitempty"`
@@ -154,4 +156,18 @@ type RecoveryTombstone struct {
 	ExpiresAt        time.Time        `json:"expires_at"`
 	LastAction       string           `json:"last_action,omitempty"`
 	LastError        string           `json:"last_error,omitempty"`
+}
+
+// Tombstone builds a RecoveryTombstone carrying what a RADIUS Disconnect-Request
+// needs, without storing it in the manager.
+func (s *Session) Tombstone(reason string) *RecoveryTombstone {
+	t := &RecoveryTombstone{
+		IMSI: s.IMSI, APN: s.APN, OldSubscriberIP: s.SubscriberIP, OldSessionID: s.ID, OriginalUsername: s.Username,
+		EAPIdentity: s.EAPIdentity, NASIP: s.NASIP, NASIdentifier: s.NASIdentifier, AcctSessionID: s.AcctSessionID,
+		CallingStationID: s.CallingStationID, CalledStationID: s.CalledStationID, Class: s.RadiusClass, Reason: reason,
+	}
+	if hw, err := net.ParseMAC(s.MACAddress); err == nil {
+		t.MAC = hw
+	}
+	return t
 }

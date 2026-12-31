@@ -70,6 +70,9 @@ type SSIDPolicy struct {
 	WiFiMode string `yaml:"wifi_mode"`
 	// VLANID overrides radius.vlan_id for this SSID (0 = use the global one).
 	VLANID int `yaml:"vlan_id"`
+	// APN-AMBR override for sessions on this SSID (kbps). 0 = use gtp.apn_ambr_*.
+	AMBRUplinkKbps   uint32 `yaml:"ambr_uplink_kbps"`
+	AMBRDownlinkKbps uint32 `yaml:"ambr_downlink_kbps"`
 }
 
 // LiveKeyPrefixes are the configuration keys that are applied without a
@@ -108,6 +111,15 @@ func (c *Config) applyEasyAGWDefaults() {
 		}
 		if c.GTP.LocalGTPUIP == "" {
 			c.GTP.LocalGTPUIP = c.HA.NodeLoopback
+		}
+	}
+	c.GTP.ServingMCC, c.GTP.ServingMNC = c.TWAG.MCC, c.TWAG.MNC
+	if c.GTP.ServingMCC == "" && c.TWAG.Realm != "" {
+		if mcc, mnc, ok := realmPLMN(c.TWAG.Realm); ok {
+			c.GTP.ServingMCC, c.GTP.ServingMNC = mcc, mnc
+			if mnc[0] == '0' {
+				c.warn("twag.mcc/twag.mnc not set: PLMN taken from twag.realm as a 3-digit MNC; set twag.mnc explicitly (e.g. \"01\" for a 2-digit MNC)")
+			}
 		}
 	}
 	if c.Admin.ListenAddr == "" {
@@ -157,6 +169,15 @@ func (c *Config) validateEasyAGW() []string {
 		if p.VLANID < 0 || p.VLANID > 4094 {
 			errs = append(errs, path+".vlan_id must be between 0 and 4094")
 		}
+	}
+	if (c.TWAG.MCC == "") != (c.TWAG.MNC == "") {
+		errs = append(errs, "twag.mcc and twag.mnc must be set together")
+	}
+	if c.TWAG.MCC != "" && !allDigits(c.TWAG.MCC, 3, 3) {
+		errs = append(errs, "twag.mcc must be 3 digits")
+	}
+	if c.TWAG.MNC != "" && !allDigits(c.TWAG.MNC, 2, 3) {
+		errs = append(errs, "twag.mnc must be 2 or 3 digits (keep the leading zero)")
 	}
 	switch c.HA.InitialRole {
 	case RoleActive, RoleStandby:
@@ -380,4 +401,47 @@ func (r RadiusConfig) AccountingSecretFor(ip net.IP) string {
 		return r.Accounting.Secret
 	}
 	return r.Secret
+}
+
+func allDigits(s string, min, max int) bool {
+	if len(s) < min || len(s) > max {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// realmPLMN reads mccNNN / mncNNN labels from a 3GPP realm. The MNC label is
+// always 3 digits in a realm, so the result is a 3-digit MNC.
+func realmPLMN(realm string) (string, string, bool) {
+	var mcc, mnc string
+	for _, part := range strings.Split(realm, ".") {
+		if strings.HasPrefix(part, "mcc") && len(part) == 6 {
+			mcc = part[3:]
+		}
+		if strings.HasPrefix(part, "mnc") && len(part) == 6 {
+			mnc = part[3:]
+		}
+	}
+	if !allDigits(mcc, 3, 3) || !allDigits(mnc, 3, 3) {
+		return "", "", false
+	}
+	return mcc, mnc, true
+}
+
+// BSSIDFromCalledStationID extracts the BSSID (MAC part) from a Called-Station-Id.
+func BSSIDFromCalledStationID(v string) net.HardwareAddr {
+	v = strings.TrimSpace(v)
+	if len(v) < 17 {
+		return nil
+	}
+	mac, err := net.ParseMAC(v[:17])
+	if err != nil || len(mac) != 6 {
+		return nil
+	}
+	return mac
 }
