@@ -89,6 +89,8 @@ func (m *ConfigManager) Apply(yamlDoc []byte) (Plan, error) {
 		return p, fmt.Errorf("invalid configuration: %s", p.Error)
 	}
 	if err := m.writeFile(yamlDoc); err != nil {
+		// The caller sees why nothing was applied (the live keys are untouched).
+		p.Error = err.Error()
 		return p, err
 	}
 	return m.commit(cand, p)

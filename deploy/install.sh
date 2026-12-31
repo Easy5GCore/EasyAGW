@@ -287,7 +287,10 @@ fi
 getent group easyagw >/dev/null || groupadd --system easyagw
 id easyagw >/dev/null 2>&1 || useradd --system --gid easyagw --home-dir /var/lib/easyagw --shell /usr/sbin/nologin --comment "EasyAGW daemon" easyagw
 install -d -m 0770 -o root -g easyagw /etc/easyagw
-install -d -m 0700 -o root -g root "$(dirname "$SITE")"
+# The site file's own directory is root-only, unless it is /etc/easyagw itself (the default --site): that one stays
+# group-writable for the daemon, which writes config.yaml through its config API (a temporary file, then a rename,
+# with config.yaml.bak beside it). site.env itself is 0600 root.
+[ "$(dirname "$SITE")" = /etc/easyagw ] || install -d -m 0700 -o root -g root "$(dirname "$SITE")"
 install -d -m 0750 -o easyagw -g easyagw /var/lib/easyagw /var/log/easyagw
 if [ ! -s /etc/easyagw/admin.token ]; then
 	umask 077
@@ -321,7 +324,9 @@ fi
 # --- the host network (deploy/network.sh): a plain install makes the transit link, the service /32s and OSPF itself. Not run
 # for --config-only or --no-api (the management API runs network.sh as its own step, and an upgrade changes no network).
 if [ "$NOAPI" = 0 ] && [ -z "${EASYCORE_MANAGED_BY:-}" ]; then
-	"$D/network.sh" --site "$SITE" $([ "$HA" = 0 ] || echo --ha)
+	NETARGS=(--site "$SITE")
+	[ "$HA" = 0 ] || NETARGS+=(--ha)
+	"$D/network.sh" "${NETARGS[@]}"
 fi
 
 # --- the files
