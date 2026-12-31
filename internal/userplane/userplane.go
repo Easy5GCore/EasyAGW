@@ -888,8 +888,9 @@ func (k *KernelGTP) addPDPCommonAttrs(req *nl.NetlinkRequest, link netlink.Link,
 	req.AddData(nl.NewRtAttr(nl.GENL_GTP_ATTR_I_TEI, nl.Uint32Attr(pdp.ITEI)))
 }
 
+// IPv4 only: a dual-stack "udp" socket (AF_INET6) is refused by the gtp driver of newer kernels (EADDRNOTAVAIL on link add).
 func listenKernelGTPUDP(ip net.IP, port int) (*net.UDPConn, error) {
-	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: ip, Port: port})
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: ip, Port: port})
 	if err != nil {
 		return nil, fmt.Errorf("bind kernel GTP UDP socket %s:%d: %w", ip.String(), port, err)
 	}
