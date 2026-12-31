@@ -34,8 +34,10 @@ type Config struct {
 	Tunnel     TunnelConfig     `yaml:"tunnel"`
 	AuthOnly   AuthOnlyConfig   `yaml:"auth_only"`
 	HA         HAConfig         `yaml:"ha"`
-	IPAM       IPAMConfig       `yaml:"-"`
-	Warnings   []string         `yaml:"-"`
+	// Passpoint is operator data for EasyManager's Passpoint profile generator; the gateway does not enforce it. Live.
+	Passpoint PasspointConfig `yaml:"passpoint"`
+	IPAM      IPAMConfig      `yaml:"-"`
+	Warnings  []string        `yaml:"-"`
 }
 
 type TWAGConfig struct {
@@ -170,8 +172,11 @@ type IPAMConfig struct {
 }
 
 type GTPConfig struct {
-	LocalGTPCIP             string `yaml:"local_gtpc_ip"`
-	LocalGTPUIP             string `yaml:"local_gtpu_ip"`
+	LocalGTPCIP string `yaml:"local_gtpc_ip"`
+	LocalGTPUIP string `yaml:"local_gtpu_ip"`
+	// LocalGTPCPort is the local GTP-C UDP port (0 = 2123). Not a config key:
+	// tests set it to a free port so they do not collide with a host's GTP-C.
+	LocalGTPCPort           int    `yaml:"-"`
 	RemotePGWGTPCIP         string `yaml:"remote_pgw_gtpc_ip"`
 	RemotePGWGTPUIP         string `yaml:"remote_pgw_gtpu_ip"`
 	APN                     string `yaml:"apn"`

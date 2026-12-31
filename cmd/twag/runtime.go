@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -250,7 +253,7 @@ func dmResult(err error, nasIP string) string {
 }
 
 // registerMetrics wires the scrape-time gauges.
-func registerMetrics(sm *session.Manager, sta *diameter.STaDiameterClient, pgwc pgw.Client) {
+func registerMetrics(gtpIface string, sm *session.Manager, sta *diameter.STaDiameterClient, pgwc pgw.Client) {
 	metrics.BuildInfo.Set(1, buildinfo.Version, buildinfo.Commit)
 	metrics.Default.NewGaugeFunc("easyagw_sessions", "Sessions by state.", func() []metrics.Sample {
 		counts := map[string]float64{}
@@ -312,9 +315,37 @@ func registerMetrics(sm *session.Manager, sta *diameter.STaDiameterClient, pgwc 
 		}
 		return []metrics.Sample{{Value: v}}
 	})
+	for _, c := range []struct{ name, help, stat string }{
+		{"easyagw_gtp0_packets_total", "Packets through the kernel GTP interface by direction (the S2a user plane).", "packets"},
+		{"easyagw_gtp0_bytes_total", "Bytes through the kernel GTP interface by direction.", "bytes"},
+		{"easyagw_gtp0_errors_total", "Errors on the kernel GTP interface by direction.", "errors"},
+	} {
+		c := c
+		metrics.Default.NewCounterFunc(c.name, c.help, func() []metrics.Sample { return ifaceStats(gtpIface, c.stat) })
+	}
 	metrics.Default.NewGaugeFunc("easyagw_uptime_seconds", "Seconds since the daemon started.", func() []metrics.Sample {
 		return []metrics.Sample{{Value: time.Since(processStart).Seconds()}}
 	})
 }
 
 var processStart = time.Now()
+
+// ifaceStats reads /sys/class/net/<name>/statistics/{rx,tx}_<stat>; nothing when the interface is not there.
+func ifaceStats(name, stat string) []metrics.Sample {
+	if name == "" {
+		return nil
+	}
+	var out []metrics.Sample
+	for _, dir := range []string{"rx", "tx"} {
+		b, err := os.ReadFile(filepath.Join("/sys/class/net", name, "statistics", dir+"_"+stat))
+		if err != nil {
+			return nil
+		}
+		v, err := strconv.ParseFloat(strings.TrimSpace(string(b)), 64)
+		if err != nil {
+			return nil
+		}
+		out = append(out, metrics.Sample{Labels: map[string]string{"direction": dir}, Value: v})
+	}
+	return out
+}

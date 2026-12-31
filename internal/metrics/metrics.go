@@ -44,9 +44,10 @@ type series struct {
 }
 
 type gaugeFunc struct {
-	name string
-	help string
-	fn   func() []Sample
+	name    string
+	help    string
+	fn      func() []Sample
+	counter bool // rendered as a counter (a monotonic value read at scrape time)
 }
 
 // Sample is one labelled value returned by a gauge function.
@@ -110,6 +111,14 @@ func (r *Registry) NewGaugeFunc(name, help string, fn func() []Sample) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.funcs[name] = &gaugeFunc{name: name, help: help, fn: fn}
+}
+
+// NewCounterFunc registers a counter whose samples are read at scrape time
+// (for example a kernel interface's statistics).
+func (r *Registry) NewCounterFunc(name, help string, fn func() []Sample) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.funcs[name] = &gaugeFunc{name: name, help: help, fn: fn, counter: true}
 }
 
 func (f *family) at(values []string) *series {
@@ -237,7 +246,11 @@ func (r *Registry) WriteText(w io.Writer) error {
 		f, gf := r.families[name], r.funcs[name]
 		r.mu.Unlock()
 		if gf != nil {
-			if _, err := fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s gauge\n", gf.name, gf.help, gf.name); err != nil {
+			typ := "gauge"
+			if gf.counter {
+				typ = "counter"
+			}
+			if _, err := fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s %s\n", gf.name, gf.help, gf.name, typ); err != nil {
 				return err
 			}
 			samples := gf.fn()

@@ -172,6 +172,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/config", auth(s.handleConfigGet))
 	s.mux.HandleFunc("POST /api/v1/config/validate", auth(s.handleConfigValidate))
 	s.mux.HandleFunc("PUT /api/v1/config", auth(s.handleConfigPut))
+	s.mux.HandleFunc("GET /api/v1/passpoint", auth(s.handlePasspoint))
 	s.mux.HandleFunc("GET /api/v1/ha", auth(s.handleHAGet))
 	s.mux.HandleFunc("POST /api/v1/ha/role", auth(s.handleHASet))
 	s.mux.HandleFunc("GET /metrics", auth(s.handleMetrics))
@@ -372,7 +373,10 @@ type SessionView struct {
 	OutOctets        uint64   `json:"bytes_out,omitempty"`
 	PCSCF            []string `json:"pcscf,omitempty"`
 	PCODNS           []string `json:"pco_dns,omitempty"`
-	CreatedAt        string   `json:"created_at"`
+	// DNS is what DHCP hands the phone; DNSSource is "pco" (the PGW's answer) or "static" (access.dns).
+	DNS       []string `json:"dns,omitempty"`
+	DNSSource string   `json:"dns_source,omitempty"`
+	CreatedAt string   `json:"created_at"`
 }
 
 // accessModeOf is the session's access mode; sessions made before the modes
@@ -403,7 +407,7 @@ func viewOf(x session.Session, now time.Time) SessionView {
 	return SessionView{ID: x.ID, IMSI: x.IMSI, MSISDN: x.MSISDN, MAC: x.MACAddress, IP: ip, State: string(x.State), SSID: ssid,
 		Called: x.CalledStationID, WiFiMode: x.WiFiMode, AccessMode: accessModeOf(x), MSKSent: x.MSKSent, AccountingActive: x.AccountingActive, LastAccounting: lastAcct(x), AP: x.NASIdentifier, NASIP: x.NASIP, APN: x.APN,
 		AgeSeconds: int64(now.Sub(x.CreatedAt).Seconds()), InOctets: x.AcctInputOctets, OutOctets: x.AcctOutputOctets,
-		PCSCF: x.PCSCF, PCODNS: x.PCODNS, CreatedAt: x.CreatedAt.UTC().Format(time.RFC3339)}
+		PCSCF: x.PCSCF, PCODNS: x.PCODNS, DNS: x.DNS, DNSSource: x.DNSSource, CreatedAt: x.CreatedAt.UTC().Format(time.RFC3339)}
 }
 
 func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
@@ -428,10 +432,45 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 		if f := q.Get("access_mode"); f != "" && v.AccessMode != f {
 			continue
 		}
+		if f := q.Get("mac"); f != "" && !sameMAC(v.MAC, f) {
+			continue
+		}
+		if f := q.Get("msisdn"); f != "" && v.MSISDN != f {
+			continue
+		}
+		if f := q.Get("apn"); f != "" && v.APN != f {
+			continue
+		}
+		if f := q.Get("ap"); f != "" && v.AP != f && v.NASIP != f {
+			continue
+		}
+		if f := strings.ToLower(q.Get("q")); f != "" && !strings.Contains(strings.ToLower(strings.Join([]string{v.IMSI, v.MSISDN, v.MAC, v.IP, v.SSID, v.AP, v.NASIP}, " ")), f) {
+			continue
+		}
 		out = append(out, v)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt < out[j].CreatedAt })
-	writeJSON(w, http.StatusOK, map[string]any{"count": len(out), "sessions": out})
+	total := len(out)
+	offset, limit := 0, 0
+	for k, dst := range map[string]*int{"offset": &offset, "limit": &limit} {
+		if v := q.Get(k); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 || (k == "limit" && (n < 1 || n > 10000)) {
+				writeErr(w, http.StatusBadRequest, "bad_request", k+" must be a number (limit 1..10000)")
+				return
+			}
+			*dst = n
+		}
+	}
+	if offset > len(out) {
+		offset = len(out)
+	}
+	out = out[offset:]
+	if limit > 0 && limit < len(out) {
+		out = out[:limit]
+	}
+	// count = what is in this page; total = what matched before paging
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(out), "total": total, "offset": offset, "sessions": out})
 }
 
 func (s *Server) handleTunnels(w http.ResponseWriter, _ *http.Request) {
@@ -461,6 +500,8 @@ type apView struct {
 	AuthFail      uint64 `json:"auth_fail"`
 	Challenges    uint64 `json:"auth_challenges"`
 	Sessions      int    `json:"sessions"`
+	// DM is the result of the Disconnect / CoA requests sent to this AP (absent when none was sent).
+	DM *radius.DMResult `json:"dm,omitempty"`
 }
 
 func (s *Server) handleAPs(w http.ResponseWriter, _ *http.Request) {
@@ -490,7 +531,7 @@ func (s *Server) handleAPs(w http.ResponseWriter, _ *http.Request) {
 		out = append(out, apView{SourceIP: a.SourceIP, Name: name, NASIP: a.NASIP, NASIdentifier: a.NASIdentifier, SSID: a.SSID, BSSID: a.BSSID,
 			FirstSeen: a.FirstSeen.UTC().Format(time.RFC3339), LastSeen: a.LastSeen.UTC().Format(time.RFC3339),
 			AuthRequests: a.AuthRequestCount, AcctRequests: a.AccountingRequestCount, AuthOK: a.AuthAccepts, AuthFail: a.AuthRejects,
-			Challenges: a.AuthChallenges, Sessions: counts[firstNonEmpty(a.NASIP, a.SourceIP)]})
+			Challenges: a.AuthChallenges, Sessions: counts[firstNonEmpty(a.NASIP, a.SourceIP)], DM: dmOf(a)})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"count": len(out), "aps": out})
 }
@@ -506,11 +547,34 @@ func firstNonEmpty(v ...string) string {
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	if v, ok := q["after"]; ok {
+		// the history feed (the ePDG's shape): oldest first, cursor in next
+		var after uint64
+		if v[0] != "" {
+			n, err := strconv.ParseUint(v[0], 10, 63)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, "bad_request", "after must be a number")
+				return
+			}
+			after = n
+		}
+		limit := 1000
+		if l := q.Get("limit"); l != "" {
+			n, err := strconv.Atoi(l)
+			if err != nil || n < 1 || n > 10000 {
+				writeErr(w, http.StatusBadRequest, "bad_request", "limit must be 1..10000")
+				return
+			}
+			limit = n
+		}
+		writeJSON(w, http.StatusOK, s.d.Events.Since(after, limit))
+		return
+	}
 	limit := 100
 	if v := q.Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 || n > 1000 {
-			writeErr(w, http.StatusBadRequest, "bad_request", "limit must be 1..1000")
+		if err != nil || n < 1 || n > 10000 {
+			writeErr(w, http.StatusBadRequest, "bad_request", "limit must be 1..10000")
 			return
 		}
 		limit = n
@@ -690,4 +754,34 @@ func redactSecrets(doc string) string {
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+// sameMAC compares two MAC strings whatever their separators and case.
+func sameMAC(a, b string) bool {
+	norm := func(s string) string {
+		return strings.ToLower(strings.NewReplacer(":", "", "-", "", ".", "").Replace(s))
+	}
+	return norm(a) != "" && norm(a) == norm(b)
+}
+
+func dmOf(a radius.APRecord) *radius.DMResult {
+	for _, ip := range []string{a.NASIP, a.SourceIP} {
+		if ip == "" {
+			continue
+		}
+		if r, ok := radius.DMStats.Get(ip); ok {
+			return &r
+		}
+	}
+	return nil
+}
+
+// handlePasspoint answers the inputs of EasyManager's Passpoint profile generator: the realm and PLMN from the
+// config, the EAP methods and the operator data from the passpoint section. The gateway does not enforce any of it.
+func (s *Server) handlePasspoint(w http.ResponseWriter, _ *http.Request) {
+	if s.d.Config == nil {
+		writeErr(w, http.StatusNotImplemented, "not_implemented", "the config manager is not running")
+		return
+	}
+	writeJSON(w, http.StatusOK, config.BuildPasspoint(s.d.Config.Current()))
 }

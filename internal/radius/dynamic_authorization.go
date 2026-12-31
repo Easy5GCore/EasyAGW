@@ -131,6 +131,7 @@ func (d *DynamicAuthorizer) send(ctx context.Context, tombstone *session.Recover
 		if err != nil {
 			lastErr = err
 			metrics.DMTotal.Inc(requestType, dmErrorResult(err))
+			DMStats.Record(nasIP, requestType, dmErrorResult(err))
 			d.log.Warn("RADIUS dynamic authorization request failed",
 				"request_type", requestType,
 				"attempt", attempt,
@@ -143,6 +144,7 @@ func (d *DynamicAuthorizer) send(ctx context.Context, tombstone *session.Recover
 		}
 		if resp.Code == ack {
 			metrics.DMTotal.Inc(requestType, "ack")
+			DMStats.Record(nasIP, requestType, "ack")
 			d.log.Info("RADIUS dynamic authorization ACK received",
 				"request_type", requestType,
 				"nas_addr", addr,
@@ -154,6 +156,7 @@ func (d *DynamicAuthorizer) send(ctx context.Context, tombstone *session.Recover
 		}
 		if resp.Code == nak {
 			metrics.DMTotal.Inc(requestType, "nak")
+			DMStats.Record(nasIP, requestType, "nak")
 			cause := rfc3576.ErrorCause_Get(resp)
 			return fmt.Errorf("RADIUS %s NAK received: error_cause=%s", requestType, cause.String())
 		}

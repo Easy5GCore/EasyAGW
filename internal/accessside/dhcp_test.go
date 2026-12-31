@@ -238,3 +238,25 @@ func mustMAC(s string) net.HardwareAddr {
 	}
 	return mac
 }
+
+func TestDHCPHandsOutSessionDNSAndFallsBackToStatic(t *testing.T) {
+	mgr := session.NewManager(slog.New(slog.DiscardHandler))
+	sess := addActiveSession(t, mgr, "f0:5c:77:e8:72:9e", "100.64.0.204")
+	srv := testDHCPServer(mgr)
+	if _, err := mgr.SetDNS(sess.ID, []string{"10.20.0.7"}, "pco"); err != nil {
+		t.Fatal(err)
+	}
+	reply := srv.HandleFrame(testDHCPClientFrame(t, dhcpDiscover, 0x1003, "f0:5c:77:e8:72:9e", nil))
+	if got := net.IP(replyOptions(t, reply)[optDNSServer]).String(); got != "10.20.0.7" {
+		t.Fatalf("PCO DNS not handed out: %s", got)
+	}
+	// no DNS at all: option 6 is omitted instead of sent empty
+	mgr3 := session.NewManager(slog.New(slog.DiscardHandler))
+	addActiveSession(t, mgr3, "f0:5c:77:e8:72:aa", "100.64.0.205")
+	srv3 := testDHCPServer(mgr3)
+	srv3.cfg.DNS = nil
+	r3 := srv3.HandleFrame(testDHCPClientFrame(t, dhcpDiscover, 0x1004, "f0:5c:77:e8:72:aa", nil))
+	if _, ok := replyOptions(t, r3)[optDNSServer]; ok {
+		t.Fatal("no DNS known: option 6 must be omitted")
+	}
+}

@@ -178,3 +178,58 @@ func TestResolvePolicyCarriesSSIDAMBR(t *testing.T) {
 		t.Fatalf("AMBR = %d/%d", r.AMBRUplinkKbps, r.AMBRDownlinkKbps)
 	}
 }
+
+func TestFindAccountingSessionNeverCrossesMACs(t *testing.T) {
+	svc, deps := newTestService(t)
+	a := deps.sessions.Create(session.CreateInput{IMSI: "001010000000001", MACAddress: "aa:bb:cc:dd:ee:01", NASIP: "192.0.2.10"})
+	b := deps.sessions.Create(session.CreateInput{IMSI: "001010000000001", MACAddress: "aa:bb:cc:dd:ee:02", NASIP: "192.0.2.20"})
+
+	// MAC of device 1 seen from another NAS: still device 1, never device 2 by IMSI.
+	got := svc.findAccountingSession(AccountingRequest{MACAddress: "aa:bb:cc:dd:ee:01", NASIP: "192.0.2.99", IMSI: "001010000000001"})
+	if got == nil || got.ID != a.ID {
+		t.Fatalf("matched %v, want session %s of the same MAC", got, a.ID)
+	}
+	// A MAC with no session matches nothing, even though the IMSI has sessions.
+	if got := svc.findAccountingSession(AccountingRequest{MACAddress: "aa:bb:cc:dd:ee:03", NASIP: "192.0.2.10", IMSI: "001010000000001"}); got != nil {
+		t.Fatalf("unknown MAC matched session %s", got.ID)
+	}
+	// The same NAS wins over another NAS for the same MAC.
+	if got := svc.findAccountingSession(AccountingRequest{MACAddress: "aa:bb:cc:dd:ee:02", NASIP: "192.0.2.20"}); got == nil || got.ID != b.ID {
+		t.Fatalf("matched %v, want %s", got, b.ID)
+	}
+	// Without a MAC the IMSI lookup still works.
+	if got := svc.findAccountingSession(AccountingRequest{IMSI: "001010000000001"}); got == nil {
+		t.Fatal("IMSI-only request found nothing")
+	}
+	// MAC + IMSI that disagree: no match.
+	if got := svc.findAccountingSession(AccountingRequest{MACAddress: "aa:bb:cc:dd:ee:01", IMSI: "001010000000099"}); got != nil {
+		t.Fatalf("MAC with a different IMSI matched %s", got.ID)
+	}
+}
+
+func TestDNSForSessionPrefersPCO(t *testing.T) {
+	static := []string{"10.10.0.53"}
+	if d, src := dnsForSession([]string{"10.20.0.1", "10.20.0.2"}, static); src != "pco" || len(d) != 2 || d[0] != "10.20.0.1" {
+		t.Fatalf("pco = %v %s", d, src)
+	}
+	if d, src := dnsForSession(nil, static); src != "static" || len(d) != 1 || d[0] != "10.10.0.53" {
+		t.Fatalf("static = %v %s", d, src)
+	}
+	if d, src := dnsForSession([]string{"0.0.0.0", "2001:db8::1"}, nil); d != nil || src != "" {
+		t.Fatalf("none = %v %s", d, src)
+	}
+}
+
+func TestAttachRecordsDNSSource(t *testing.T) {
+	svc, deps := newTestService(t)
+	svc.cfg.Access.DNS = []string{"10.10.0.53"}
+	svc.pgw = &pcoPGW{fakePGW: deps.pgw}
+	resp, err := svc.AttachAuthorized(context.Background(), AttachRequest{IMSI: "001010000000001", MACAddress: "aa:bb:cc:dd:ee:01", APN: "internet", CalledStationID: "AA-BB-CC-00-00-01:Net"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, _ := deps.sessions.Get(resp.SessionID)
+	if sess.DNSSource != "pco" || len(sess.DNS) != 1 || sess.DNS[0] != "10.10.0.53" {
+		t.Fatalf("dns = %v %s", sess.DNS, sess.DNSSource)
+	}
+}

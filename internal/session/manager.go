@@ -243,6 +243,14 @@ func (m *Manager) SetPCO(id string, pcscf, dns []net.IP) (*Session, error) {
 	})
 }
 
+// SetDNS records the DNS servers DHCP hands out for the session and where they came from.
+func (m *Manager) SetDNS(id string, dns []string, source string) (*Session, error) {
+	return m.update(id, func(s *Session) {
+		s.DNS = append([]string(nil), dns...)
+		s.DNSSource = source
+	})
+}
+
 func ipStrings(ips []net.IP) []string {
 	var out []string
 	for _, ip := range ips {
@@ -1022,6 +1030,7 @@ func clone(s *Session) *Session {
 	cp.RadiusClass = append([]byte(nil), s.RadiusClass...)
 	cp.PCSCF = append([]string(nil), s.PCSCF...)
 	cp.PCODNS = append([]string(nil), s.PCODNS...)
+	cp.DNS = append([]string(nil), s.DNS...)
 	return &cp
 }
 

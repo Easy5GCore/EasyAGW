@@ -156,7 +156,7 @@ func (s *DHCPServer) HandleFrame(frame []byte) []byte {
 		}
 		reply := s.buildReply(p, sess, dhcpOffer)
 		metrics.DHCPTotal.Inc("offer")
-		s.log.Info("DHCP Offer sent", "mac", p.ClientMAC.String(), "offered_ip", sess.SubscriberIP.String(), "router", s.cfg.Router, "dns", s.cfg.DNS, "lease_time", s.cfg.LeaseTimeSeconds)
+		s.log.Info("DHCP Offer sent", "mac", p.ClientMAC.String(), "offered_ip", sess.SubscriberIP.String(), "router", s.cfg.Router, "dns", dnsOf(sess, s.cfg.DNS), "dns_source", dnsSource(sess), "lease_time", s.cfg.LeaseTimeSeconds)
 		return reply
 	case dhcpRequest:
 		metrics.DHCPTotal.Inc("request")
@@ -270,11 +270,17 @@ func (s *DHCPServer) buildReply(req dhcpPacket, sess *session.Session, msgType b
 		{optMessageType, []byte{msgType}},
 		{optSubnetMask, net.ParseIP(s.cfg.Netmask).To4()},
 		{optRouter, net.ParseIP(s.cfg.Router).To4()},
-		{optDNSServer, ipListBytes(s.cfg.DNS)},
 		{optLeaseTime, u32(s.cfg.LeaseTimeSeconds)},
 		{optServerIdentifier, net.ParseIP(s.cfg.ServerIdentifier).To4()},
 		{optRenewalTime, u32(s.cfg.RenewalTimeSeconds)},
 		{optRebindingTime, u32(s.cfg.RebindingTimeSeconds)},
+	}
+	dns := sess.DNS
+	if len(dns) == 0 {
+		dns = s.cfg.DNS
+	}
+	if b := ipListBytes(dns); len(b) > 0 {
+		opts = append(opts, dhcpOption{optDNSServer, b})
 	}
 	if s.cfg.InterfaceMTU > 0 {
 		opts = append(opts, dhcpOption{optInterfaceMTU, []byte{byte(s.cfg.InterfaceMTU >> 8), byte(s.cfg.InterfaceMTU)}})
@@ -440,4 +446,20 @@ func ipListBytes(values []string) []byte {
 		}
 	}
 	return out
+}
+
+// dnsOf is the DNS list buildReply sends: the session's (PCO, else static as
+// the lifecycle recorded it), falling back to access.dns.
+func dnsOf(sess *session.Session, static []string) []string {
+	if sess != nil && len(sess.DNS) > 0 {
+		return sess.DNS
+	}
+	return static
+}
+
+func dnsSource(sess *session.Session) string {
+	if sess != nil && sess.DNSSource != "" {
+		return sess.DNSSource
+	}
+	return "static"
 }

@@ -181,7 +181,7 @@ check_site() {
 	ACCESS_SIDE=no
 	if [ "$ACCESS_MODE" != auth_only ] || [ "$TUNNEL_ON" = yes ] || [ -n "$ACCESS_IF" ]; then
 		ACCESS_SIDE=yes
-		need_set ACCESS_IF ACCESS_GATEWAY_IP ACCESS_NETMASK ACCESS_DNS
+		need_set ACCESS_IF ACCESS_GATEWAY_IP ACCESS_NETMASK
 		need_ipv4 ACCESS_GATEWAY_IP ACCESS_NETMASK
 		[[ $ACCESS_IF =~ ^[A-Za-z0-9_.-]{1,15}$ ]] || die "ACCESS_IF is not an interface name: '$ACCESS_IF'"
 		[ -z "$ACCESS_VLAN" ] || uint_in ACCESS_VLAN 1 4094

@@ -57,7 +57,7 @@ func TestSiteAuthOnlyNeedsNoAccessNIC(t *testing.T) {
 		t.Fatalf("a VLAN without a NIC passed: %v", errs)
 	}
 	// a NIC given makes the access side: its gateway, mask and DNS are required again
-	if errs := validateSite(authOnlySite("ACCESS_IF=ens19")); !hasErr(errs, "ACCESS_GATEWAY_IP is required") || !hasErr(errs, "ACCESS_DNS is required") {
+	if errs := validateSite(authOnlySite("ACCESS_IF=ens19")); !hasErr(errs, "ACCESS_GATEWAY_IP is required") || hasErr(errs, "ACCESS_DNS") {
 		t.Fatalf("an access NIC without its addressing passed: %v", errs)
 	}
 }

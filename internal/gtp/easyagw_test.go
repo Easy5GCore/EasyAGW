@@ -62,7 +62,7 @@ func payloadIEs(t *testing.T, client *GTPClient, sess *session.Session) []gtpv2I
 	return ies
 }
 
-func TestCreateSessionRequestCarriesPCOOnlyInNativeIMSMode(t *testing.T) {
+func TestCreateSessionRequestCarriesPCOPCSCFOnlyInNativeIMSMode(t *testing.T) {
 	client := &GTPClient{cfg: config.PGWConfig{LocalGTPCIP: "203.0.113.52", LocalGTPUIP: "203.0.113.52", APN: "internet"}}
 	base := session.Session{IMSI: "001010000000001", APN: "ims", Realm: "epc.mnc001.mcc001.3gppnetwork.org"}
 
@@ -75,12 +75,16 @@ func TestCreateSessionRequestCarriesPCOOnlyInNativeIMSMode(t *testing.T) {
 
 	internet := base
 	internet.WiFiMode = config.WiFiModeInternetViaEPDG
-	if _, ok := findIE(payloadIEs(t, client, &internet), iePCO, 0); ok {
-		t.Fatal("internet_via_epdg request must not carry a PCO")
+	pco, ok = findIE(payloadIEs(t, client, &internet), iePCO, 0)
+	if !ok || !bytes.Equal(pco.Payload, pcoDNSRequest().Payload) {
+		t.Fatalf("internet_via_epdg request must carry the DNS-only PCO, got ok=%v payload=% x", ok, pco.Payload)
+	}
+	if bytes.Equal(pcoDNSRequest().Payload, pcoRequest().Payload) {
+		t.Fatal("the DNS-only PCO must not ask for a P-CSCF")
 	}
 	legacy := base // no mode set
-	if _, ok := findIE(payloadIEs(t, client, &legacy), iePCO, 0); ok {
-		t.Fatal("request without a Wi-Fi mode must not carry a PCO")
+	if pco, ok := findIE(payloadIEs(t, client, &legacy), iePCO, 0); !ok || !bytes.Equal(pco.Payload, pcoDNSRequest().Payload) {
+		t.Fatal("request without a Wi-Fi mode must carry the DNS-only PCO")
 	}
 }
 
@@ -190,7 +194,7 @@ func TestCreateSessionEndToEndRecordsPCOAndMetrics(t *testing.T) {
 			gtpv2IE{Type: ieBearerContext, Payload: encodeIEs(uint8IE(ieEBI, 5), fteidIE(5, ifaceS2aPGWGTPU, 0x43, net.ParseIP("127.0.0.1")))},
 		)})
 	}()
-	client, err := newGTP(config.PGWConfig{LocalGTPCIP: "127.0.0.1", LocalGTPUIP: "127.0.0.1", RemotePGWGTPCIP: "127.0.0.1", RemotePGWGTPUIP: "127.0.0.1", APN: "internet"},
+	client, err := newGTP(config.PGWConfig{LocalGTPCPort: freeLocalUDPPort(t), LocalGTPCIP: "127.0.0.1", LocalGTPUIP: "127.0.0.1", RemotePGWGTPCIP: "127.0.0.1", RemotePGWGTPUIP: "127.0.0.1", APN: "internet"},
 		config.GTPEchoConfig{}, slog.New(slog.DiscardHandler), conn.LocalAddr().(*net.UDPAddr).Port)
 	if err != nil {
 		t.Fatal(err)
@@ -301,7 +305,7 @@ func bearerClient(t *testing.T) (*GTPClient, *net.UDPConn, *net.UDPAddr, chan ui
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() }) //nolint:errcheck
-	client, err := newGTP(config.PGWConfig{LocalGTPCIP: "127.0.0.1", LocalGTPUIP: "127.0.0.1", RemotePGWGTPCIP: "127.0.0.1", RemotePGWGTPUIP: "127.0.0.1"},
+	client, err := newGTP(config.PGWConfig{LocalGTPCPort: freeLocalUDPPort(t), LocalGTPCIP: "127.0.0.1", LocalGTPUIP: "127.0.0.1", RemotePGWGTPCIP: "127.0.0.1", RemotePGWGTPUIP: "127.0.0.1"},
 		config.GTPEchoConfig{}, slog.New(slog.DiscardHandler), conn.LocalAddr().(*net.UDPAddr).Port)
 	if err != nil {
 		t.Fatal(err)

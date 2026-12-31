@@ -60,7 +60,7 @@ var Fields = []Field{
 	{Key: "ACCESS_VLAN", Group: "access", Kind: "int", Label: "Access VLAN", Help: "A VLAN sub-interface of the access NIC is used when set; it is also the RADIUS VLAN returned to the access point. Empty: the NIC untagged.", Network: true},
 	{Key: "ACCESS_GATEWAY_IP", Group: "access", Kind: "ipv4", Label: "Virtual Gateway", Help: "The gateway address the phones get from DHCP; the active node answers for it. Required when the site has an access side (vlan, tunnel or an access NIC)."},
 	{Key: "ACCESS_NETMASK", Group: "access", Kind: "ipv4", Label: "Access Netmask"},
-	{Key: "ACCESS_DNS", Group: "access", Kind: "ipv4list", Label: "DNS Servers", Help: "Handed out by DHCP. Space separated."},
+	{Key: "ACCESS_DNS", Group: "access", Kind: "ipv4list", Label: "DNS Servers", Help: "Optional fallback for DHCP, space separated. The DNN's DNS servers from the PGW (PCO) are handed out first when present."},
 	{Key: "DHCP_LEASE_SEC", Group: "access", Kind: "int", Label: "DHCP Lease (Seconds)", Default: "600"},
 	{Key: "WIFI_POOL", Group: "access", Kind: "cidrlist", Label: "Wi-Fi UE Pool", Help: "The pool the PGW assigns from (one network). The virtual gateway is inside it. It is never imported from OSPF here.", Network: true},
 	{Key: "RADIUS_SECRET", Group: "access", Kind: "secret", Label: "RADIUS Shared Secret", Help: "For access points without a secret of their own (8 to 128 characters). Per-AP secrets are a live setting of the gateway (Config).", Required: true, Secret: true},
@@ -378,7 +378,7 @@ func validateSite(raw map[string]string) []string {
 		add("ACCESS_IF is required when ACCESS_MODE is vlan")
 	}
 	if accessSide {
-		for _, k := range []string{"ACCESS_GATEWAY_IP", "ACCESS_NETMASK", "ACCESS_DNS"} {
+		for _, k := range []string{"ACCESS_GATEWAY_IP", "ACCESS_NETMASK"} {
 			if v[k] == "" {
 				add("%s is required when the site has an access side (vlan, tunnel or an access NIC)", k)
 			}

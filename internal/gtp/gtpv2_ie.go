@@ -319,8 +319,18 @@ const (
 // server IPv4 address(es). Byte 0 is 0x80: extension bit set, configuration
 // protocol 0 (PPP for use with IP PDP type or IP PDN type).
 func pcoRequest() gtpv2IE {
+	return pcoContainers(pcoPCSCFIPv4Request, pcoDNSIPv4Request)
+}
+
+// pcoDNSRequest is the PCO of every other session: it asks for the DNN's DNS
+// servers only, which the gateway then hands out by DHCP.
+func pcoDNSRequest() gtpv2IE {
+	return pcoContainers(pcoDNSIPv4Request)
+}
+
+func pcoContainers(ids ...uint16) gtpv2IE {
 	payload := []byte{0x80}
-	for _, id := range []uint16{pcoPCSCFIPv4Request, pcoDNSIPv4Request} {
+	for _, id := range ids {
 		payload = append(payload, byte(id>>8), byte(id), 0)
 	}
 	return gtpv2IE{Type: iePCO, Payload: payload}

@@ -187,7 +187,7 @@ func TestRegisterMetricsExposesGauges(t *testing.T) {
 	_, _ = sm.MarkAuthPending(s.ID)
 	cfg := config.Default()
 	sta := diameter.NewSTaClient(cfg.AAA.STa, discard)
-	registerMetrics(sm, sta, nil)
+	registerMetrics("", sm, sta, nil)
 	var sb strings.Builder
 	if err := metrics.Default.WriteText(&sb); err != nil {
 		t.Fatal(err)

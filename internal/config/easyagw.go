@@ -119,6 +119,7 @@ var LiveKeyPrefixes = []string{
 	"tunnel.allowed_source_subnets",
 	"tunnel.idle_timeout_seconds",
 	"ssids",
+	"passpoint",
 }
 
 func (c *Config) applyEasyAGWDefaults() {
@@ -206,6 +207,7 @@ func (c *Config) validateEasyAGW() []string {
 		}
 	}
 	errs = append(errs, c.validateAccessModes()...)
+	errs = append(errs, c.Passpoint.validate()...)
 	if (c.TWAG.MCC == "") != (c.TWAG.MNC == "") {
 		errs = append(errs, "twag.mcc and twag.mnc must be set together")
 	}

@@ -31,6 +31,8 @@ var (
 
 	TunnelEvents = Default.NewCounter("easyagw_tunnel_events_total", "GRE tunnel events (learned, removed_idle, rejected_source, rejected_frame, keepalive_reflected, error).", "event")
 
+	AuthCacheTotal = Default.NewCounter("easyagw_auth_cache_total", "Auth cache lookups by result (hit, miss) when an Accounting-Start has no session.", "result")
+
 	DMTotal = Default.NewCounter("easyagw_dm_total", "RADIUS Disconnect/CoA to APs by kind (disconnect, coa) and result (ack, nak, timeout, error).", "kind", "result")
 
 	ConfigReloadTotal = Default.NewCounter("easyagw_config_reload_total", "Configuration reloads by source (sighup, api) and result (ok, error).", "source", "result")

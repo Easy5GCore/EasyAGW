@@ -111,7 +111,11 @@ func newGTP(cfg config.PGWConfig, echoCfg config.GTPEchoConfig, log *slog.Logger
 	if _, err := chargingCharacteristicsValue(cfg.ChargingCharacteristics); err != nil {
 		return nil, fmt.Errorf("pgw.charging_characteristics is invalid: %w", err)
 	}
-	local := &net.UDPAddr{IP: localIP, Port: gtpControlPort}
+	localPort := gtpControlPort
+	if cfg.LocalGTPCPort > 0 {
+		localPort = cfg.LocalGTPCPort
+	}
+	local := &net.UDPAddr{IP: localIP, Port: localPort}
 	conn, err := net.ListenUDP("udp", local)
 	if err != nil {
 		return nil, fmt.Errorf("bind local GTP-C socket %s: %w", local.String(), err)
@@ -1004,6 +1008,9 @@ func (c *GTPClient) createSessionPayload(sess *session.Session, localGTPC, local
 	if sess.WiFiMode == config.WiFiModeNativeIMS {
 		// Native IMS over trusted WLAN: ask the PGW for P-CSCF and DNS addresses.
 		ies = append(ies, pcoRequest())
+	} else {
+		// The DNN's DNS servers come back in the response PCO and are what DHCP hands out.
+		ies = append(ies, pcoDNSRequest())
 	}
 	if sess.MSISDN != "" {
 		ies = append(ies, bcdIE(ieMSISDN, sess.MSISDN))

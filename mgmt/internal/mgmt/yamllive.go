@@ -16,6 +16,7 @@ import (
 
 // LiveKeys are the config paths the daemon's config API owns.
 var LiveKeys = [][]string{
+	{"passpoint"},
 	{"logging", "level"},
 	{"radius", "clients"},
 	{"ssids"},

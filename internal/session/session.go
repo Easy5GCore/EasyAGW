@@ -50,11 +50,15 @@ type Session struct {
 	// session ends it with a Session-Termination-Request.
 	STaSessionID string `json:"sta_session_id,omitempty"`
 	// MSKSent is true when the RADIUS Access-Accept carried the MS-MPPE keys.
-	MSKSent            bool      `json:"msk_sent,omitempty"`
-	AMBRUplinkKbps     uint32    `json:"ambr_uplink_kbps,omitempty"`
-	AMBRDownlinkKbps   uint32    `json:"ambr_downlink_kbps,omitempty"`
-	PCSCF              []string  `json:"pcscf,omitempty"`
-	PCODNS             []string  `json:"pco_dns,omitempty"`
+	MSKSent          bool     `json:"msk_sent,omitempty"`
+	AMBRUplinkKbps   uint32   `json:"ambr_uplink_kbps,omitempty"`
+	AMBRDownlinkKbps uint32   `json:"ambr_downlink_kbps,omitempty"`
+	PCSCF            []string `json:"pcscf,omitempty"`
+	PCODNS           []string `json:"pco_dns,omitempty"`
+	// DNS is what DHCP hands the client; DNSSource says where it came from:
+	// "pco" (the PGW's Create Session Response) or "static" (access.dns).
+	DNS                []string  `json:"dns,omitempty"`
+	DNSSource          string    `json:"dns_source,omitempty"`
 	Username           string    `json:"username,omitempty"`
 	EAPIdentity        string    `json:"eap_identity,omitempty"`
 	CallingStationID   string    `json:"calling_station_id,omitempty"`

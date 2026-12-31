@@ -512,10 +512,10 @@ func TestCreateSessionRequestUsesS2aTWANFTEIDs(t *testing.T) {
 		t.Fatalf("encode create session: %v", err)
 		// PDN Type (never sent on S2a) and the zero APN-AMBR are no longer in the request.
 	}
-	if len(encoded) != 150 {
-		t.Fatalf("CSR packet length = %d, want 150", len(encoded))
+	if len(encoded) != 158 {
+		t.Fatalf("CSR packet length = %d, want 158 (incl. the 8-byte DNS PCO)", len(encoded))
 	}
-	if got := int(encoded[2])<<8 | int(encoded[3]); got != 146 {
+	if got := int(encoded[2])<<8 | int(encoded[3]); got != 154 {
 		t.Fatalf("CSR length field = %d, want 146", got)
 	}
 	decoded, err := decodeGTPv2Message(encoded)
@@ -791,6 +791,7 @@ func newTestGTPClient(t *testing.T, remote *net.UDPAddr, echoCfg config.GTPEchoC
 	t.Helper()
 	client, err := newGTP(config.PGWConfig{
 		LocalGTPCIP:     "127.0.0.1",
+		LocalGTPCPort:   freeLocalUDPPort(t),
 		RemotePGWGTPCIP: remote.IP.String(),
 	}, echoCfg, slog.New(slog.DiscardHandler), remote.Port)
 	if err != nil {
@@ -1107,4 +1108,15 @@ func startCreateDeletePGW(t *testing.T) (*net.UDPAddr, <-chan struct{}) {
 		}
 	}()
 	return conn.LocalAddr().(*net.UDPAddr), done
+}
+
+// freeLocalUDPPort is an unused loopback UDP port, so tests do not collide with a host's GTP-C on 2123.
+func freeLocalUDPPort(t *testing.T) int {
+	t.Helper()
+	c, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	return c.LocalAddr().(*net.UDPAddr).Port
 }

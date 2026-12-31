@@ -61,3 +61,15 @@ func TestNegativeCounterIgnoredAndLabelMismatchPanics(t *testing.T) {
 	}()
 	c.Inc()
 }
+
+func TestCounterFuncRendersAsCounter(t *testing.T) {
+	r := NewRegistry()
+	r.NewCounterFunc("x_bytes_total", "x", func() []Sample { return []Sample{{Labels: map[string]string{"direction": "rx"}, Value: 7}} })
+	var sb strings.Builder
+	if err := r.WriteText(&sb); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sb.String(), "# TYPE x_bytes_total counter") || !strings.Contains(sb.String(), `x_bytes_total{direction="rx"} 7`) {
+		t.Fatal(sb.String())
+	}
+}

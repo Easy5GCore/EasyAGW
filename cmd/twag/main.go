@@ -215,7 +215,7 @@ func run(cfg *config.Config, logger *logging.Logger) error {
 		return nil
 	})
 
-	registerMetrics(sessionMgr, staClient, pgwClient)
+	registerMetrics(cfg.GTP.KernelInterface, sessionMgr, staClient, pgwClient)
 	if cfg.Admin.Enabled {
 		adminSrv := admin.New(cfg.Admin.ListenAddr, rt.adminDeps(cfg, cfgMgr, haMgr, staClient, pgwClient, authorizer, userPlane, lifecycleSvc, radiusSrv, log))
 		if err := adminSrv.Start(); err != nil {

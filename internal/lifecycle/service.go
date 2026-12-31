@@ -756,6 +756,11 @@ func (s *Service) activateAuthorizedSession(ctx context.Context, sess *session.S
 			}
 		}
 	}
+	if dns, source := dnsForSession(routable.PCODNS, s.cfg.Access.DNS); len(dns) > 0 {
+		if updated, updateErr := s.sessions.SetDNS(routable.ID, dns, source); updateErr == nil {
+			routable = updated
+		}
+	}
 	if routable.SubscriberIP == nil {
 		err := fmt.Errorf("PGW Create Session Response missing subscriber IPv4 PAA")
 		s.log.Warn("PGW session failed", append(sessionLogAttrs(routable), "reason", err.Error())...)
@@ -1031,6 +1036,11 @@ func (s *Service) handleAccountingStartWithoutSession(ctx context.Context, req A
 	entry, ok := s.sessions.LookupValidAuthCache(req.MACAddress, req.IMSI, apn, now)
 	if !ok && req.AcctSessionID != "" {
 		entry, ok = s.sessions.LookupValidAuthCacheByAcct(req.AcctSessionID, req.NASIP, req.NASIdentifier, now)
+	}
+	if ok {
+		metrics.AuthCacheTotal.Inc("hit")
+	} else {
+		metrics.AuthCacheTotal.Inc("miss")
 	}
 	if ok && action == "recover_if_auth_valid" {
 		s.log.Info("Accounting-Start without active TWAG session; valid auth cache found, triggering recovery attach",
@@ -1403,6 +1413,25 @@ func (s *Service) disconnectAccountingClient(ctx context.Context, req Accounting
 	}
 }
 
+// dnsForSession picks the DNS servers DHCP hands out: the PGW's PCO answer when
+// it has usable IPv4 addresses, else the static access.dns. The second result
+// names the source ("pco" or "static"; "" when there is none).
+func dnsForSession(pco, static []string) ([]string, string) {
+	var ok []string
+	for _, v := range pco {
+		if ip := net.ParseIP(v).To4(); ip != nil && !ip.IsUnspecified() {
+			ok = append(ok, ip.String())
+		}
+	}
+	if len(ok) > 0 {
+		return ok, "pco"
+	}
+	if len(static) > 0 {
+		return append([]string(nil), static...), "static"
+	}
+	return nil, ""
+}
+
 func (s *Service) findAccountingSession(req AccountingRequest) *session.Session {
 	if len(req.Class) > 0 {
 		if sess, ok := s.sessions.LookupByClass(req.Class); ok {
@@ -1415,12 +1444,28 @@ func (s *Service) findAccountingSession(req AccountingRequest) *session.Session 
 		}
 	}
 	if req.MACAddress != "" {
+		// A request that carries a MAC only ever matches a session of that MAC
+		// (never another device's session of the same IMSI). MAC + IMSI first,
+		// then MAC alone, each preferring the same NAS.
+		var byMAC, sameNAS []*session.Session
 		for _, sess := range s.sessions.FindByMAC(req.MACAddress) {
 			if req.NASIP != "" && sess.NASIP != "" && sess.NASIP != req.NASIP {
+				byMAC = append(byMAC, sess)
 				continue
 			}
-			return sess
+			sameNAS = append(sameNAS, sess)
 		}
+		for _, list := range [][]*session.Session{sameNAS, byMAC} {
+			for _, sess := range list {
+				if req.IMSI == "" || sess.IMSI == req.IMSI {
+					return sess
+				}
+			}
+			if req.IMSI == "" && len(list) > 0 {
+				return list[0]
+			}
+		}
+		return nil
 	}
 	if req.IMSI != "" {
 		if sess, ok := s.sessions.LookupByIMSI(req.IMSI); ok {
