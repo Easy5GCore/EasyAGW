@@ -191,3 +191,25 @@ func TestVLANModeStillCreatesTheS2aSession(t *testing.T) {
 		t.Fatalf("vlan mode created %d S2a sessions, want 1", deps.pgw.created)
 	}
 }
+
+// A tunnel (or VLAN) login does S2a and its session keeps the access mode it was resolved with: status, metrics and
+// the sessions API count it under tunnel, not under the empty-means-vlan default.
+func TestTunnelLoginKeepsItsAccessMode(t *testing.T) {
+	for _, mode := range []string{config.AccessModeTunnel, config.AccessModeVLAN} {
+		svc, deps := newTestService(t)
+		svc.aaa = &staAAA{}
+		req := authOnlyReq("aa:bb:cc:dd:ee:02", "agw;sta;1")
+		req.AccessMode = mode
+		resp, err := svc.ExchangeEAP(context.Background(), req)
+		if err != nil {
+			t.Fatalf("%s: ExchangeEAP: %v", mode, err)
+		}
+		if resp.State != string(aaa.EAPStateSuccess) || deps.pgw.created != 1 {
+			t.Fatalf("%s: response %+v, %d S2a creates: want success and one Create Session", mode, resp, deps.pgw.created)
+		}
+		list := svc.sessions.List()
+		if len(list) != 1 || list[0].AccessMode != mode {
+			t.Fatalf("%s: sessions %+v: want one session with access mode %s", mode, list, mode)
+		}
+	}
+}

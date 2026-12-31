@@ -289,6 +289,7 @@ func (s *Service) Attach(ctx context.Context, req AttachRequest) (*AttachRespons
 		Realm:            req.Realm,
 		SSID:             req.SSID,
 		WiFiMode:         req.WiFiMode,
+		AccessMode:       req.AccessMode,
 		AMBRUplinkKbps:   req.AMBRUplinkKbps,
 		AMBRDownlinkKbps: req.AMBRDownlinkKbps,
 		Username:         req.Username,
@@ -426,6 +427,7 @@ func (s *Service) AttachAuthorized(ctx context.Context, req AttachRequest, auth 
 		Realm:            req.Realm,
 		SSID:             req.SSID,
 		WiFiMode:         req.WiFiMode,
+		AccessMode:       req.AccessMode,
 		AMBRUplinkKbps:   req.AMBRUplinkKbps,
 		AMBRDownlinkKbps: req.AMBRDownlinkKbps,
 		Username:         req.Username,
@@ -573,6 +575,7 @@ func (s *Service) exchangeEAP(ctx context.Context, req EAPRequest) (*EAPResponse
 		CalledStationID:  req.CalledStationID,
 		SSID:             req.SSID,
 		WiFiMode:         req.WiFiMode,
+		AccessMode:       req.AccessMode,
 		AMBRUplinkKbps:   req.AMBRUplinkKbps,
 		AMBRDownlinkKbps: req.AMBRDownlinkKbps,
 		NASIP:            req.NASIP,
@@ -1091,6 +1094,7 @@ func (s *Service) recoverFromAuthCache(ctx context.Context, entry *session.AuthC
 		NASIdentifier:    coalesceString(req.NASIdentifier, entry.NASIdentifier),
 		AcctSessionID:    coalesceString(req.AcctSessionID, entry.AcctSessionID),
 		ConnectInfo:      req.ConnectInfo,
+		AccessMode:       req.AccessMode,
 	}
 	auth := &aaa.AuthResult{
 		Allowed: true,
