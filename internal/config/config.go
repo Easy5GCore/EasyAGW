@@ -29,6 +29,9 @@ type Config struct {
 	Recovery   RecoveryConfig   `yaml:"session_recovery"`
 	Lifecycle  LifecycleConfig  `yaml:"session_lifecycle"`
 	Routing    RoutingConfig    `yaml:"routing"`
+	SSIDs      []SSIDPolicy     `yaml:"ssids"`
+	Admin      AdminConfig      `yaml:"admin"`
+	HA         HAConfig         `yaml:"ha"`
 	IPAM       IPAMConfig       `yaml:"-"`
 	Warnings   []string         `yaml:"-"`
 }
@@ -60,6 +63,7 @@ type DHCPConfig struct {
 	LeaseTimeSeconds         uint32   `yaml:"lease_time_seconds"`
 	RenewalTimeSeconds       uint32   `yaml:"renewal_time_seconds"`
 	RebindingTimeSeconds     uint32   `yaml:"rebinding_time_seconds"`
+	PCSCFOption120           bool     `yaml:"pcscf_option_120"`
 	Interface                string   `yaml:"-"`
 	Mode                     string   `yaml:"-"`
 	Netmask                  string   `yaml:"-"`
@@ -87,6 +91,7 @@ type RadiusConfig struct {
 	Enabled              bool                       `yaml:"enabled"`
 	ListenAddr           string                     `yaml:"listen_addr"`
 	Secret               string                     `yaml:"secret"`
+	Clients              []RadiusClient             `yaml:"clients"`
 	VLANID               int                        `yaml:"vlan_id"`
 	AllowedSourceSubnets []string                   `yaml:"allowed_source_subnets"`
 	AuthCache            RadiusAuthCacheConfig      `yaml:"auth_cache"`
@@ -270,6 +275,11 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read config: %w", err)
 	}
+	return Parse(b)
+}
+
+// Parse decodes, defaults and validates a YAML configuration document.
+func Parse(b []byte) (*Config, error) {
 	cfg := Default()
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
@@ -494,11 +504,12 @@ func (c *Config) ApplyDefaults() {
 	}
 	c.AAA.STa.VendorID = STaVendorID
 	c.AAA.STa.AuthApplicationID = STaAuthApplicationID
+	c.applyEasyAGWDefaults()
 }
 
 func (c *Config) warn(message string) {
 	c.Warnings = append(c.Warnings, message)
-	fmt.Fprintf(os.Stderr, "VectorCore TWAG: warning: %s\n", message)
+	fmt.Fprintf(os.Stderr, "EasyAGW: warning: %s\n", message)
 }
 
 func normalizeGTPEchoConfig(cfg GTPEchoConfig, path string, warnings *[]string) GTPEchoConfig {
@@ -539,7 +550,7 @@ func normalizeGTPUserEchoConfig(cfg GTPUserEchoConfig, path string, warnings *[]
 func warnGTPEchoIntervalClamped(path string, configured int, warnings *[]string) {
 	msg := fmt.Sprintf("%s.interval_seconds configured below %d seconds; clamping configured value %d to %d to avoid sending GTP Echo too frequently", path, MinGTPEchoIntervalSeconds, configured, MinGTPEchoIntervalSeconds)
 	*warnings = append(*warnings, msg)
-	fmt.Fprintf(os.Stderr, "VectorCore TWAG: warning: %s\n", msg)
+	fmt.Fprintf(os.Stderr, "EasyAGW: warning: %s\n", msg)
 }
 
 func (c *Config) Validate() error {
@@ -583,9 +594,10 @@ func (c *Config) Validate() error {
 			errs = append(errs, "access.forwarding interface defaulting failed")
 		}
 	}
+	errs = append(errs, c.validateEasyAGW()...)
 	if c.Radius.Enabled {
-		if c.Radius.Secret == "" {
-			errs = append(errs, "radius.secret is required when radius.enabled is true")
+		if c.Radius.Secret == "" && len(c.Radius.Clients) == 0 {
+			errs = append(errs, "radius.secret is required when radius.enabled is true and radius.clients is empty")
 		}
 		if c.Radius.ListenAddr == "" {
 			errs = append(errs, "radius.listen_addr is required when radius.enabled is true")
@@ -612,8 +624,8 @@ func (c *Config) Validate() error {
 		if c.Radius.Accounting.ListenAddr == "" {
 			errs = append(errs, "radius.accounting.listen_addr is required when accounting.enabled is true")
 		}
-		if c.Radius.Accounting.Secret == "" {
-			errs = append(errs, "radius.accounting.secret is required when accounting.enabled is true")
+		if c.Radius.Accounting.Secret == "" && len(c.Radius.Clients) == 0 {
+			errs = append(errs, "radius.accounting.secret is required when accounting.enabled is true and radius.clients is empty")
 		}
 	}
 	switch c.Radius.Accounting.AccountingOffAction {
@@ -678,7 +690,7 @@ func (c *Config) Validate() error {
 		errs = append(errs, "session_recovery.dhcp_stale_request_action must be ignore or nak")
 	}
 	if c.Recovery.RadiusDisconnect.Enabled {
-		if c.Recovery.RadiusDisconnect.Secret == "" {
+		if c.Recovery.RadiusDisconnect.Secret == "" && len(c.Radius.Clients) == 0 {
 			errs = append(errs, "session_recovery.radius_disconnect.secret is required when enabled")
 		}
 	}
