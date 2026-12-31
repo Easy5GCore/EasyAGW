@@ -24,6 +24,7 @@ import (
 	"github.com/vectorcore/twag/internal/config"
 	"github.com/vectorcore/twag/internal/diameter"
 	"github.com/vectorcore/twag/internal/events"
+	"github.com/vectorcore/twag/internal/gretunnel"
 	"github.com/vectorcore/twag/internal/gtp"
 	"github.com/vectorcore/twag/internal/metrics"
 	"github.com/vectorcore/twag/internal/radius"
@@ -52,6 +53,10 @@ type Listeners struct {
 	AcctBound  bool   `json:"radius_acct_bound"`
 	DHCP       bool   `json:"dhcp"`
 	ARPProxy   bool   `json:"arp_proxy"`
+	// RadSec is the TLS listener address ("" when not enabled) and RadSecBound
+	// whether it is bound.
+	RadSec      string `json:"radsec,omitempty"`
+	RadSecBound bool   `json:"radsec_bound,omitempty"`
 }
 
 // S2aInfo is the S2a peer view.
@@ -83,10 +88,15 @@ type Deps struct {
 	GTPUp        func() bool
 	Listeners    func() Listeners
 	Release      func(ctx context.Context, imsi, mac string) (ReleaseResult, error)
-	Config       *ConfigManager
-	Events       *events.Ring
-	Metrics      *metrics.Registry
-	Log          *slog.Logger
+	// NeedsS2a is false when every access mode is auth_only: the S2a echo and
+	// gtp0 checks then do not decide the health.
+	NeedsS2a func() bool
+	// Tunnels lists the GRE tunnels; enabled is false when tunnel mode is off.
+	Tunnels func() (enabled bool, tunnels []gretunnel.View)
+	Config  *ConfigManager
+	Events  *events.Ring
+	Metrics *metrics.Registry
+	Log     *slog.Logger
 }
 
 // Server is the admin HTTP server.
@@ -155,6 +165,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/status", auth(s.handleStatus))
 	s.mux.HandleFunc("GET /api/v1/sessions", auth(s.handleSessions))
 	s.mux.HandleFunc("GET /api/v1/aps", auth(s.handleAPs))
+	s.mux.HandleFunc("GET /api/v1/tunnels", auth(s.handleTunnels))
 	s.mux.HandleFunc("GET /api/v1/events", auth(s.handleEvents))
 	s.mux.HandleFunc("POST /api/v1/sessions/{imsi}/release", auth(s.handleRelease))
 	s.mux.HandleFunc("POST /api/v1/sessions/{mac}/disconnect", auth(s.handleDisconnect))
@@ -259,15 +270,19 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	if s.d.STa != nil {
 		checks["sta"] = s.d.STa().State == "open"
 	}
-	if s.d.S2a != nil {
+	s2a := s.d.NeedsS2a == nil || s.d.NeedsS2a()
+	if s.d.S2a != nil && s2a {
 		checks["s2a_echo"] = s.d.S2a().Echo != string(gtp.PeerHealthUnhealthy)
 	}
-	if s.d.GTPUp != nil {
+	if s.d.GTPUp != nil && s2a {
 		checks["gtp0"] = s.d.GTPUp()
 	}
 	if s.d.Listeners != nil && role == config.RoleActive {
 		l := s.d.Listeners()
 		checks["radius_listener"] = l.AuthBound
+		if l.RadSec != "" {
+			checks["radsec_listener"] = l.RadSecBound
+		}
 	}
 	names := make([]string, 0, len(checks))
 	for k, v := range checks {
@@ -290,11 +305,12 @@ func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	if s.d.Sessions != nil {
 		sessions = s.d.Sessions()
 	}
-	byState, byMode := map[string]int{}, map[string]int{}
+	byState, byMode, byAccess := map[string]int{}, map[string]int{}, map[string]int{}
 	for _, x := range sessions {
 		byState[string(x.State)]++
 		if x.State == session.Active {
 			byMode[x.WiFiMode]++
+			byAccess[accessModeOf(x)]++
 		}
 	}
 	out := map[string]any{
@@ -304,7 +320,11 @@ func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		"role_source":    src,
 		"role_since":     since.UTC().Format(time.RFC3339),
 		"uptime_seconds": int(time.Since(s.d.Started).Seconds()),
-		"sessions":       map[string]any{"total": len(sessions), "by_state": byState, "active_by_wifi_mode": byMode},
+		"sessions":       map[string]any{"total": len(sessions), "by_state": byState, "active_by_wifi_mode": byMode, "active_by_access_mode": byAccess},
+	}
+	if s.d.Tunnels != nil {
+		en, ts := s.d.Tunnels()
+		out["tunnels"] = map[string]any{"enabled": en, "count": len(ts)}
 	}
 	if s.d.STa != nil {
 		st := s.d.STa()
@@ -331,24 +351,44 @@ func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
 
 // SessionView is the API representation of a session.
 type SessionView struct {
-	ID         string   `json:"id"`
-	IMSI       string   `json:"imsi,omitempty"`
-	MSISDN     string   `json:"msisdn,omitempty"`
-	MAC        string   `json:"mac,omitempty"`
-	IP         string   `json:"ip,omitempty"`
-	State      string   `json:"state"`
-	SSID       string   `json:"ssid,omitempty"`
-	Called     string   `json:"called_station_id,omitempty"`
-	WiFiMode   string   `json:"wifi_mode,omitempty"`
-	AP         string   `json:"ap,omitempty"`
-	NASIP      string   `json:"nas_ip,omitempty"`
-	APN        string   `json:"apn,omitempty"`
-	AgeSeconds int64    `json:"age_seconds"`
-	InOctets   uint64   `json:"bytes_in,omitempty"`
-	OutOctets  uint64   `json:"bytes_out,omitempty"`
-	PCSCF      []string `json:"pcscf,omitempty"`
-	PCODNS     []string `json:"pco_dns,omitempty"`
-	CreatedAt  string   `json:"created_at"`
+	ID               string   `json:"id"`
+	IMSI             string   `json:"imsi,omitempty"`
+	MSISDN           string   `json:"msisdn,omitempty"`
+	MAC              string   `json:"mac,omitempty"`
+	IP               string   `json:"ip,omitempty"`
+	State            string   `json:"state"`
+	SSID             string   `json:"ssid,omitempty"`
+	Called           string   `json:"called_station_id,omitempty"`
+	WiFiMode         string   `json:"wifi_mode,omitempty"`
+	AccessMode       string   `json:"access_mode"`
+	MSKSent          bool     `json:"msk_sent,omitempty"`
+	AccountingActive bool     `json:"accounting_active,omitempty"`
+	LastAccounting   string   `json:"last_accounting,omitempty"`
+	AP               string   `json:"ap,omitempty"`
+	NASIP            string   `json:"nas_ip,omitempty"`
+	APN              string   `json:"apn,omitempty"`
+	AgeSeconds       int64    `json:"age_seconds"`
+	InOctets         uint64   `json:"bytes_in,omitempty"`
+	OutOctets        uint64   `json:"bytes_out,omitempty"`
+	PCSCF            []string `json:"pcscf,omitempty"`
+	PCODNS           []string `json:"pco_dns,omitempty"`
+	CreatedAt        string   `json:"created_at"`
+}
+
+// accessModeOf is the session's access mode; sessions made before the modes
+// existed are vlan sessions.
+func accessModeOf(x session.Session) string {
+	if x.AccessMode == "" {
+		return config.AccessModeVLAN
+	}
+	return x.AccessMode
+}
+
+func lastAcct(x session.Session) string {
+	if x.LastAccountingAt.IsZero() {
+		return ""
+	}
+	return x.LastAccountingAt.UTC().Format(time.RFC3339)
 }
 
 func viewOf(x session.Session, now time.Time) SessionView {
@@ -361,7 +401,7 @@ func viewOf(x session.Session, now time.Time) SessionView {
 		ssid = config.SSIDFromCalledStationID(x.CalledStationID)
 	}
 	return SessionView{ID: x.ID, IMSI: x.IMSI, MSISDN: x.MSISDN, MAC: x.MACAddress, IP: ip, State: string(x.State), SSID: ssid,
-		Called: x.CalledStationID, WiFiMode: x.WiFiMode, AP: x.NASIdentifier, NASIP: x.NASIP, APN: x.APN,
+		Called: x.CalledStationID, WiFiMode: x.WiFiMode, AccessMode: accessModeOf(x), MSKSent: x.MSKSent, AccountingActive: x.AccountingActive, LastAccounting: lastAcct(x), AP: x.NASIdentifier, NASIP: x.NASIP, APN: x.APN,
 		AgeSeconds: int64(now.Sub(x.CreatedAt).Seconds()), InOctets: x.AcctInputOctets, OutOctets: x.AcctOutputOctets,
 		PCSCF: x.PCSCF, PCODNS: x.PCODNS, CreatedAt: x.CreatedAt.UTC().Format(time.RFC3339)}
 }
@@ -385,10 +425,25 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 		if f := q.Get("ssid"); f != "" && v.SSID != f {
 			continue
 		}
+		if f := q.Get("access_mode"); f != "" && v.AccessMode != f {
+			continue
+		}
 		out = append(out, v)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt < out[j].CreatedAt })
 	writeJSON(w, http.StatusOK, map[string]any{"count": len(out), "sessions": out})
+}
+
+func (s *Server) handleTunnels(w http.ResponseWriter, _ *http.Request) {
+	enabled, ts := false, []gretunnel.View{}
+	if s.d.Tunnels != nil {
+		var list []gretunnel.View
+		enabled, list = s.d.Tunnels()
+		if list != nil {
+			ts = list
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"enabled": enabled, "count": len(ts), "tunnels": ts})
 }
 
 type apView struct {

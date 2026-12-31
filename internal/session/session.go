@@ -34,14 +34,23 @@ const (
 )
 
 type Session struct {
-	ID                 string    `json:"id"`
-	IMSI               string    `json:"imsi,omitempty"`
-	MSISDN             string    `json:"msisdn,omitempty"`
-	MACAddress         string    `json:"mac,omitempty"`
-	APN                string    `json:"apn,omitempty"`
-	Realm              string    `json:"realm,omitempty"`
-	SSID               string    `json:"ssid,omitempty"`
-	WiFiMode           string    `json:"wifi_mode,omitempty"`
+	ID         string `json:"id"`
+	IMSI       string `json:"imsi,omitempty"`
+	MSISDN     string `json:"msisdn,omitempty"`
+	MACAddress string `json:"mac,omitempty"`
+	APN        string `json:"apn,omitempty"`
+	Realm      string `json:"realm,omitempty"`
+	SSID       string `json:"ssid,omitempty"`
+	WiFiMode   string `json:"wifi_mode,omitempty"`
+	// AccessMode is auth_only, tunnel or vlan (empty = vlan: sessions made
+	// before the access modes existed). auth_only sessions have no S2a bearer,
+	// no IP of the gateway and no DHCP/ARP service.
+	AccessMode string `json:"access_mode,omitempty"`
+	// STaSessionID is the Diameter Session-Id of the STa login; an auth_only
+	// session ends it with a Session-Termination-Request.
+	STaSessionID string `json:"sta_session_id,omitempty"`
+	// MSKSent is true when the RADIUS Access-Accept carried the MS-MPPE keys.
+	MSKSent            bool      `json:"msk_sent,omitempty"`
 	AMBRUplinkKbps     uint32    `json:"ambr_uplink_kbps,omitempty"`
 	AMBRDownlinkKbps   uint32    `json:"ambr_downlink_kbps,omitempty"`
 	PCSCF              []string  `json:"pcscf,omitempty"`

@@ -106,6 +106,15 @@ func (p *STaProvider) ExchangeEAP(ctx context.Context, req EAPRequest) (*EAPResu
 	return result, nil
 }
 
+// TerminateSession sends an STR when the STa client supports it.
+func (p *STaProvider) TerminateSession(ctx context.Context, sessionID, userName string) error {
+	t, ok := p.client.(diameter.STaTerminator)
+	if !ok {
+		return nil
+	}
+	return t.TerminateSession(ctx, sessionID, userName)
+}
+
 func (p *STaProvider) Type() string { return "sta" }
 
 func coalesce(values ...string) string {

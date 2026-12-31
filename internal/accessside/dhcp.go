@@ -30,6 +30,7 @@ const (
 	optLeaseTime        = 51
 	optMessageType      = 53
 	optServerIdentifier = 54
+	optInterfaceMTU     = 26 // RFC 2132
 	optRenewalTime      = 58
 	optSIPServers       = 120 // RFC 3361
 	optRebindingTime    = 59
@@ -258,7 +259,7 @@ func (s *DHCPServer) authorizedSession(mac net.HardwareAddr) (*session.Session, 
 		return &session.Session{SubscriberIP: net.ParseIP("0.0.0.0")}, true
 	}
 	sess, ok := s.sessions.LookupByMACAddr(mac)
-	if !ok || sess.State != session.Active || sess.SubscriberIP == nil {
+	if !ok || sess.State != session.Active || sess.SubscriberIP == nil || sess.AccessMode == config.AccessModeAuthOnly {
 		return sess, false
 	}
 	return sess, true
@@ -274,6 +275,9 @@ func (s *DHCPServer) buildReply(req dhcpPacket, sess *session.Session, msgType b
 		{optServerIdentifier, net.ParseIP(s.cfg.ServerIdentifier).To4()},
 		{optRenewalTime, u32(s.cfg.RenewalTimeSeconds)},
 		{optRebindingTime, u32(s.cfg.RebindingTimeSeconds)},
+	}
+	if s.cfg.InterfaceMTU > 0 {
+		opts = append(opts, dhcpOption{optInterfaceMTU, []byte{byte(s.cfg.InterfaceMTU >> 8), byte(s.cfg.InterfaceMTU)}})
 	}
 	if s.pcscf120.Load() {
 		if sip := sipServersOption(sess.PCSCF); sip != nil {

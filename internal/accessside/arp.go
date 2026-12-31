@@ -136,7 +136,7 @@ func (p *ARPProxy) authorizedSession(mac net.HardwareAddr, senderIP net.IP) (*se
 		return &session.Session{}, true
 	}
 	sess, ok := p.sessions.LookupByMACAddr(mac)
-	if !ok || sess.State != session.Active || sess.SubscriberIP == nil {
+	if !ok || sess.State != session.Active || sess.SubscriberIP == nil || sess.AccessMode == config.AccessModeAuthOnly {
 		return sess, false
 	}
 	if senderIP != nil && !senderIP.Equal(net.IPv4zero) && !senderIP.Equal(sess.SubscriberIP) {

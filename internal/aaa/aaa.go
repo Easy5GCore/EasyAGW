@@ -18,6 +18,13 @@ type Provider interface {
 	Type() string
 }
 
+// SessionTerminator is implemented by providers that can end an access session
+// at the AAA (STa Session-Termination-Request). Providers that cannot are
+// simply not asked.
+type SessionTerminator interface {
+	TerminateSession(ctx context.Context, sessionID, userName string) error
+}
+
 type AuthRequest struct {
 	IMSI       string
 	MSISDN     string

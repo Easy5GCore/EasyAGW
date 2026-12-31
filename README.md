@@ -39,7 +39,8 @@ The EasyAGW example with every new section is [examples/easyagw.yaml](examples/e
 | Section | Purpose |
 | --- | --- |
 | `radius.secret`, `radius.clients` | one shared secret, or one secret per AP / AP subnet |
-| `ssids` | SSID policy: Called-Station-Id SSID to APN/DNN, Wi-Fi Mode, optional VLAN |
+| `ssids` | SSID policy: Called-Station-Id SSID to APN/DNN, Wi-Fi Mode, access mode, optional VLAN |
+| `access.default_mode`, `tunnel`, `radius.radsec`, `auth_only` | how the Wi-Fi reaches the gateway, see Access modes |
 | `admin` | admin API and `/metrics` listener, bearer token file |
 | `ha` | node identity (GTP source, Origin-Host) and the role file |
 
@@ -52,9 +53,35 @@ Each SSID has a mode:
 - `internet_via_epdg`: the UE gets internet on the Wi-Fi pool APN; VoWiFi stays on the ePDG.
 - `native_ims`: the UE attaches to the IMS APN over S2a; the Create Session Request carries a PCO asking for P-CSCF and DNS addresses, and the P-CSCF list returned by the PGW is stored on the session. Optionally the P-CSCF is also delivered by DHCP option 120.
 
+### Access modes
+
+A site does not need a VLAN to the gateway. The mode is chosen per SSID (`ssids[].access_mode`), else per AP group (`radius.clients[].access_mode`), else `access.default_mode` (default `auth_only`).
+
+| Mode | The AP | The gateway |
+| --- | --- | --- |
+| `auth_only` (default) | keeps its own network (local breakout) and sends RADIUS (UDP 1812/1813) or RadSec (TCP 2083) to the gateway over any routed path | relays EAP-AKA/AKA' to the AAA over STa and returns Access-Accept with the MSK; accounting is recorded; Disconnect/CoA releases; no S2a, DHCP, ARP proxy or GTP; sends an STR when the session ends |
+| `tunnel` | sends its client traffic in SoftGRE / EoGRE (GRE 0x6558) to `tunnel.local_ip` over any IP network | learns one tunnel per AP from its first packet (outer source must be in `tunnel.allowed_source_subnets`) and then does DHCP, ARP proxy and S2a per tunnel as for a VLAN |
+| `vlan` | is bridged to the 802.1Q VLAN on `access.interface` | as before |
+
+`tunnel` details:
+
+- Needs the `ip_gre` and `bridge` kernel modules and `CAP_NET_ADMIN` / `CAP_NET_RAW`. The gateway turns `access.interface` into a bridge (no IP address, fixed locally administered MAC) and adds one kernel `gretap` device per AP. `tunnel.local_ip` is a /32 on the host and must answer ping (Cisco and Ruckus APs probe it).
+- GRE has no authentication. Keep `allowed_source_subnets` tight, filter UDP-less GRE (IP protocol 47) at the edge, and consider `gre_key`.
+- MTU: an inner 1500 byte frame needs an outer path of 1538 bytes (1542 with an inner 802.1Q tag, plus 4 with a GRE key). Where the path is smaller, lower the SSID MTU on the AP. Tunnel ports run at `tunnel.mtu` (1462) and `access.dhcp.interface_mtu` tells phones.
+- Inner VLAN: `tunnel.inner_vlan_id` accepts exactly one 802.1Q tag inside the tunnel (0 = untagged). Frames with another tag are dropped.
+- Keepalive: ICMP echo to `tunnel.local_ip` is answered by the kernel; the Cisco GRE-in-GRE keepalive is reflected (`reflect_keepalive`, not verified on real gear). A tunnel with no packets for `idle_timeout_seconds` is removed and comes back with the AP's next packet.
+- `GET /api/v1/tunnels` lists the tunnels with counters and the sessions per tunnel.
+
+`auth_only` details:
+
+- The AP must be told nothing about VLANs: the Access-Accept carries no VLAN attribute and no address. The client uses the AP's local network.
+- RadSec (`radius.radsec`) needs a server certificate and, by default, a client CA that signed the AP/controller certificates. The RADIUS secret on RadSec is the fixed string `radsec` (RFC 6614); Disconnect/CoA go back over the AP's own TLS connection. UniFi Network 8.4+ can use RadSec (Wi-Fi only).
+- Without an STR the AAA would keep the user's STa session; the gateway sends one when the session ends (Accounting-Stop, release, or `auth_only.session_timeout_seconds` without accounting) and not when the user simply re-authenticates.
+- The gateway reports healthy without S2a/GTP when no mode needs them.
+
 ## Admin API and metrics
 
-Loopback by default (`127.0.0.1:8085`), bearer token read from a file. `GET /api/v1/status`, `/sessions`, `/aps`, `/events`, `/health`, `GET|PUT /api/v1/config`, `POST /api/v1/config/validate`, `GET /api/v1/ha`, `POST /api/v1/ha/role`, `POST /api/v1/sessions/{imsi}/release`, `POST /api/v1/sessions/{mac}/disconnect`, and Prometheus `GET /metrics`. All keys, which are live (SIGHUP or API) and which need a restart are documented in `examples/easyagw.yaml`.
+Loopback by default (`127.0.0.1:8085`), bearer token read from a file. `GET /api/v1/status`, `/sessions`, `/aps`, `/tunnels`, `/events`, `/health`, `GET|PUT /api/v1/config`, `POST /api/v1/config/validate`, `GET /api/v1/ha`, `POST /api/v1/ha/role`, `POST /api/v1/sessions/{imsi}/release`, `POST /api/v1/sessions/{mac}/disconnect`, and Prometheus `GET /metrics`. All keys, which are live (SIGHUP or API) and which need a restart are documented in `examples/easyagw.yaml`.
 
 ## High availability
 

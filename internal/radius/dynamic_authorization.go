@@ -23,7 +23,19 @@ type DynamicAuthorizer struct {
 	// secretFor, when set, returns the shared secret for a NAS address
 	// (per-AP secrets); an empty result falls back to cfg.Secret.
 	secretFor func(net.IP) string
+	// stream, when set and holding a connection from the NAS, carries the
+	// request instead of UDP (a RadSec peer).
+	stream StreamExchanger
 }
+
+// StreamExchanger sends a request down an AP's existing RadSec connection.
+type StreamExchanger interface {
+	Has(nasIP string) bool
+	Exchange(ctx context.Context, nasIP string, p *radiustransport.Packet) (*radiustransport.Packet, error)
+}
+
+// SetStreamExchanger installs the RadSec path for Disconnect/CoA.
+func (d *DynamicAuthorizer) SetStreamExchanger(x StreamExchanger) { d.stream = x }
 
 // SetSecretResolver installs a per-NAS shared-secret lookup.
 func (d *DynamicAuthorizer) SetSecretResolver(fn func(net.IP) string) { d.secretFor = fn }
@@ -81,7 +93,12 @@ func (d *DynamicAuthorizer) send(ctx context.Context, tombstone *session.Recover
 	attempts := d.cfg.Retries + 1
 	var lastErr error
 	for attempt := 1; attempt <= attempts; attempt++ {
-		packet := radiustransport.New(code, []byte(d.secretForNAS(nasIP)))
+		viaStream := d.stream != nil && d.stream.Has(nasIP)
+		secret := d.secretForNAS(nasIP)
+		if viaStream {
+			secret = RadSecSecret
+		}
+		packet := radiustransport.New(code, []byte(secret))
 		addDynamicAuthorizationAttributes(packet, tombstone, nasIP)
 		timeout := time.Duration(d.cfg.TimeoutSeconds) * time.Second
 		if timeout <= 0 {
@@ -103,7 +120,13 @@ func (d *DynamicAuthorizer) send(ctx context.Context, tombstone *session.Recover
 			"mac", tombstone.MAC.String(),
 			"old_subscriber_ip", ipString(tombstone.OldSubscriberIP),
 		)
-		resp, err := radiustransport.Exchange(attemptCtx, packet, addr)
+		var resp *radiustransport.Packet
+		var err error
+		if viaStream {
+			resp, err = d.stream.Exchange(attemptCtx, nasIP, packet)
+		} else {
+			resp, err = radiustransport.Exchange(attemptCtx, packet, addr)
+		}
 		cancel()
 		if err != nil {
 			lastErr = err

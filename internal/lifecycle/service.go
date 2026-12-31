@@ -35,6 +35,7 @@ type AttachRequest struct {
 	CalledStationID  string `json:"called_station_id,omitempty"`
 	SSID             string `json:"ssid,omitempty"`
 	WiFiMode         string `json:"wifi_mode,omitempty"`
+	AccessMode       string `json:"access_mode,omitempty"`
 	AMBRUplinkKbps   uint32 `json:"-"`
 	AMBRDownlinkKbps uint32 `json:"-"`
 	NASIP            string `json:"nas_ip,omitempty"`
@@ -85,6 +86,9 @@ type EAPRequest struct {
 	CalledStationID  string
 	SSID             string
 	WiFiMode         string
+	// AccessMode is auth_only, tunnel or vlan (empty = vlan), resolved by the
+	// RADIUS server from the SSID policy, the AP group and the default.
+	AccessMode       string
 	AMBRUplinkKbps   uint32
 	AMBRDownlinkKbps uint32
 	NASIP            string
@@ -142,6 +146,8 @@ type AccountingRequest struct {
 	EventTimestamp     time.Time
 	ConnectInfo        string
 	SourceIP           string
+	// AccessMode of the AP group and SSID the packet came from (see EAPRequest).
+	AccessMode string
 }
 
 type Service struct {
@@ -547,6 +553,9 @@ func (s *Service) exchangeEAP(ctx context.Context, req EAPRequest) (*EAPResponse
 			MSK:        append([]byte(nil), res.MSK...),
 		}, aaa.ErrRejected
 	}
+	if req.AccessMode == config.AccessModeAuthOnly {
+		return s.acceptAuthOnly(ctx, req, res)
+	}
 	s.log.Info("RADIUS Access-Accept deferred until PGW session ready",
 		"imsi", coalesceString(res.IMSI, req.IMSI),
 		"mac", req.MACAddress,
@@ -882,6 +891,7 @@ func (s *Service) HandleAccounting(ctx context.Context, req AccountingRequest) e
 				OutputPackets:      req.OutputPackets,
 			})
 			s.updateAuthCacheFromAccounting(req, sess, false)
+			s.noteAuthOnlyIP(sess, req)
 		}
 		s.log.Info("RADIUS Accounting-Start received",
 			"acct_session_id", req.AcctSessionID,
@@ -907,6 +917,7 @@ func (s *Service) HandleAccounting(ctx context.Context, req AccountingRequest) e
 				InputPackets:       req.InputPackets,
 				OutputPackets:      req.OutputPackets,
 			})
+			s.noteAuthOnlyIP(sess, req)
 		}
 		s.log.Info("RADIUS Accounting-Interim-Update received",
 			"acct_session_id", req.AcctSessionID,
@@ -961,7 +972,7 @@ func (s *Service) HandleAccounting(ctx context.Context, req AccountingRequest) e
 				"recovery_state", t.State,
 			)
 		}
-		if !s.cfg.Radius.Accounting.ClearSessionOnStop {
+		if !s.cfg.Radius.Accounting.ClearSessionOnStop && sess.AccessMode != config.AccessModeAuthOnly {
 			s.logAccountingStopAuthCacheRetained(req, entry)
 			return nil
 		}
@@ -997,6 +1008,14 @@ func (s *Service) HandleAccounting(ctx context.Context, req AccountingRequest) e
 }
 
 func (s *Service) handleAccountingStartWithoutSession(ctx context.Context, req AccountingRequest) error {
+	if req.AccessMode == config.AccessModeAuthOnly {
+		// An auth_only AP: the phone is on the venue network whether or not we
+		// remember it (a restart empties the table). Nothing to recover and
+		// nothing to disconnect; the next authentication records it.
+		s.log.Info("Accounting-Start for an auth_only AP without a session; ignored",
+			"acct_session_id", req.AcctSessionID, "mac", req.MACAddress, "nas_ip", req.NASIP)
+		return nil
+	}
 	action := s.cfg.Radius.Accounting.StartWithoutSessionAction
 	if action == "" {
 		action = "recover_if_auth_valid"
@@ -1413,6 +1432,9 @@ func (s *Service) findAccountingSession(req AccountingRequest) *session.Session 
 }
 
 func (s *Service) detachSessionLocked(ctx context.Context, sess *session.Session) (*DetachResponse, error) {
+	if sess.AccessMode == config.AccessModeAuthOnly {
+		return s.releaseAuthOnly(ctx, sess)
+	}
 	terminating, err := s.sessions.MarkTerminating(sess.ID)
 	if err != nil {
 		return nil, err
@@ -2132,6 +2154,9 @@ func (s *Service) findDetachSession(req DetachRequest) (*session.Session, error)
 
 func (s *Service) detachExistingBeforeAttach(ctx context.Context, existing *session.Session) error {
 	s.log.Warn("existing subscriber session found; detaching before attach", sessionLogAttrs(existing)...)
+	// The new login already succeeded at the AAA: ending the old STa session
+	// now would end the new one too (the AAA keeps one per user).
+	ctx = context.WithValue(ctx, keepSTaKey{}, true)
 	if _, err := s.detachSessionLocked(ctx, existing); err != nil {
 		if pgw.IsContextNotFound(err) {
 			s.log.Warn("existing PGW session not found during duplicate attach cleanup; treating as stale local session",

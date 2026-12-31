@@ -161,6 +161,7 @@ func run(cfg *config.Config, logger *logging.Logger) error {
 	})
 	lifecycleSvc.SetAccessSessionBinder(accessSide)
 	radiusSrv := radiusserver.New(cfg.Radius, cfg.Subscriber, lifecycleSvc, log)
+	radiusSrv.SetDefaultAccessMode(cfg.Access.DefaultMode)
 
 	if err := provider.Start(ctx); err != nil {
 		return err
@@ -191,11 +192,23 @@ func run(cfg *config.Config, logger *logging.Logger) error {
 	radiusSrv.SetSSIDPolicy(cfg.SSIDs)
 
 	rt := newRuntime(cfg, log, radiusSrv, accessSide, lifecycleSvc, sessionMgr)
+	if cfg.Tunnel.Enabled {
+		rt.tunnels = newTunnelRuntime(cfg, log)
+	}
+	if cfg.Radius.RadSec.Enabled {
+		rt.radsec = radiusserver.NewRadSec(radiusSrv, cfg.Radius.RadSec, log)
+		authorizer.SetStreamExchanger(rt.radsec)
+	}
+	go lifecycleSvc.RunAuthOnlySweeper(ctx)
 	haMgr := ha.New(cfg.HA.InitialRole, cfg.HA.RoleFile, log)
 	haMgr.OnChange(func(_, _ string) { rt.reconcile(ctx, haMgr.Role()) })
 
 	cfgMgr := admin.NewConfigManager(cfg.Admin.ConfigPath, cfg, func(next *config.Config) error {
 		radiusSrv.Reload(next.Radius, next.Subscriber, next.SSIDs)
+		radiusSrv.SetDefaultAccessMode(next.Access.DefaultMode)
+		if rt.tunnels != nil {
+			rt.tunnels.reload(next)
+		}
 		accessSide.SetPCSCFOption120(next.Access.DHCP.PCSCFOption120)
 		logger.SetLevel(next.Logging.Level)
 		log.Info("live configuration applied")

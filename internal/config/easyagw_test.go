@@ -221,3 +221,109 @@ func TestPLMNConfigValidationAndRealmFallback(t *testing.T) {
 		t.Fatalf("realmPLMN = %s %s %v", mcc, mnc, ok)
 	}
 }
+
+func TestAccessModeDefaultsToAuthOnly(t *testing.T) {
+	cfg := mustLoadYAML(t, minimalConfig())
+	if cfg.Access.DefaultMode != AccessModeAuthOnly {
+		t.Fatalf("default_mode = %q, want auth_only", cfg.Access.DefaultMode)
+	}
+	if cfg.NeedsS2a() {
+		t.Fatal("a config of auth_only only must not need S2a")
+	}
+	if cfg.AuthOnly.SessionTimeoutSeconds != cfg.Radius.AccessAccept.SessionTimeoutSeconds+300 {
+		t.Fatalf("auth_only timeout = %d", cfg.AuthOnly.SessionTimeoutSeconds)
+	}
+}
+
+func TestAccessModeValidationAndResolution(t *testing.T) {
+	cfg := mustLoadYAML(t, minimalConfig()+`
+  clients:
+    - {name: tunnelled, source: 198.51.100.0/24, secret: s, access_mode: tunnel}
+ssids:
+  - {ssid: Hotspot, apn: wifi, access_mode: auth_only}
+  - {ssid: Vlan, apn: wifi, access_mode: vlan}
+tunnel:
+  enabled: true
+  local_ip: 192.0.2.1
+  allowed_source_subnets: [198.51.100.0/24]
+`)
+	ap := net.ParseIP("198.51.100.4")
+	for ssid, want := range map[string]string{"Hotspot": "auth_only", "Vlan": "vlan", "Other": "tunnel"} {
+		if got := ResolveAccessMode(cfg.Access.DefaultMode, cfg.Radius.Clients, cfg.SSIDs, ap, ssid); got != want {
+			t.Errorf("%s: %s, want %s", ssid, got, want)
+		}
+	}
+	if got := ResolveAccessMode(cfg.Access.DefaultMode, cfg.Radius.Clients, cfg.SSIDs, net.ParseIP("192.0.2.77"), "Other"); got != "auth_only" {
+		t.Errorf("unknown AP: %s", got)
+	}
+	if !cfg.NeedsS2a() {
+		t.Fatal("tunnel and vlan modes need S2a")
+	}
+	if _, err := loadYAML(t, minimalConfig()+"ssids:\n  - {ssid: X, apn: wifi, access_mode: bogus}\n"); err == nil {
+		t.Fatal("bad ssid access_mode accepted")
+	}
+	if _, err := loadYAML(t, minimalConfig()+"  clients:\n    - {name: a, source: 192.0.2.0/24, secret: s, access_mode: gre}\n"); err == nil {
+		t.Fatal("bad client access_mode accepted")
+	}
+}
+
+func TestTunnelModeNeedsTheTunnelSection(t *testing.T) {
+	ssid := "ssids:\n  - {ssid: X, apn: wifi, access_mode: tunnel}\n"
+	if _, err := loadYAML(t, minimalConfig()+ssid); err == nil || !strings.Contains(err.Error(), "tunnel.enabled") {
+		t.Fatalf("tunnel mode without tunnel.enabled: %v", err)
+	}
+	for name, body := range map[string]string{
+		"no local ip":      "tunnel:\n  enabled: true\n  allowed_source_subnets: [198.51.100.0/24]\n",
+		"no allow list":    "tunnel:\n  enabled: true\n  local_ip: 192.0.2.1\n",
+		"bad subnet":       "tunnel:\n  enabled: true\n  local_ip: 192.0.2.1\n  allowed_source_subnets: [nope]\n",
+		"v6 local":         "tunnel:\n  enabled: true\n  local_ip: 2001:db8::1\n  allowed_source_subnets: [198.51.100.0/24]\n",
+		"inner vlan range": "tunnel:\n  enabled: true\n  local_ip: 192.0.2.1\n  allowed_source_subnets: [198.51.100.0/24]\n  inner_vlan_id: 5000\n",
+		"mtu":              "tunnel:\n  enabled: true\n  local_ip: 192.0.2.1\n  allowed_source_subnets: [198.51.100.0/24]\n  mtu: 100\n",
+	} {
+		if _, err := loadYAML(t, minimalConfig()+ssid+body); err == nil {
+			t.Errorf("%s: expected a validation error", name)
+		}
+	}
+	cfg := mustLoadYAML(t, minimalConfig()+ssid+"tunnel:\n  enabled: true\n  local_ip: 192.0.2.1\n  allowed_source_subnets: [198.51.100.0/24]\n")
+	if cfg.Tunnel.IdleTimeoutSeconds != 300 || cfg.Tunnel.MTU != 1462 || !cfg.Tunnel.ManageBridgeOn() || !cfg.Tunnel.PortIsolationOn() || !cfg.Tunnel.ReflectKeepaliveOn() {
+		t.Fatalf("tunnel defaults %+v", cfg.Tunnel)
+	}
+}
+
+func TestRadSecValidation(t *testing.T) {
+	cases := map[string]struct {
+		body string
+		ok   bool
+	}{
+		"complete":            {"  radsec:\n    enabled: true\n    cert_file: /c.pem\n    key_file: /k.pem\n    client_ca_file: /ca.pem\n", true},
+		"lab without CA":      {"  radsec:\n    enabled: true\n    cert_file: /c.pem\n    key_file: /k.pem\n    require_client_cert: false\n", true},
+		"no files":            {"  radsec:\n    enabled: true\n", false},
+		"no client CA":        {"  radsec:\n    enabled: true\n    cert_file: /c.pem\n    key_file: /k.pem\n", false},
+		"bad listen address":  {"  radsec:\n    enabled: true\n    listen_addr: nope\n    cert_file: /c.pem\n    key_file: /k.pem\n    client_ca_file: /ca.pem\n", false},
+		"disabled needs none": {"  radsec:\n    enabled: false\n", true},
+	}
+	for name, c := range cases {
+		_, err := loadYAML(t, minimalConfig()+c.body)
+		if (err == nil) != c.ok {
+			t.Errorf("%s: err = %v, want ok=%v", name, err, c.ok)
+		}
+	}
+	cfg := mustLoadYAML(t, minimalConfig()+cases["complete"].body)
+	if cfg.Radius.RadSec.ListenAddr != "0.0.0.0:2083" || !cfg.Radius.RadSec.ClientCertRequired() {
+		t.Fatalf("radsec defaults %+v", cfg.Radius.RadSec)
+	}
+}
+
+func TestAccessModeKeysAreLiveAndTunnelSiteKeysAreNot(t *testing.T) {
+	live := strings.Join(LiveKeyPrefixes, " ")
+	for _, k := range []string{"access.default_mode", "tunnel.allowed_source_subnets", "tunnel.idle_timeout_seconds", "ssids", "radius.clients"} {
+		if !strings.Contains(live, k) {
+			t.Errorf("%s is not a live key", k)
+		}
+	}
+	for _, k := range []string{"tunnel.local_ip", "tunnel.enabled", "radius.radsec.cert_file"} {
+		if strings.Contains(live, k) {
+			t.Errorf("%s must be a site key", k)
+		}
+	}
+}

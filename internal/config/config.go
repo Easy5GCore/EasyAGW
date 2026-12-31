@@ -31,6 +31,8 @@ type Config struct {
 	Routing    RoutingConfig    `yaml:"routing"`
 	SSIDs      []SSIDPolicy     `yaml:"ssids"`
 	Admin      AdminConfig      `yaml:"admin"`
+	Tunnel     TunnelConfig     `yaml:"tunnel"`
+	AuthOnly   AuthOnlyConfig   `yaml:"auth_only"`
 	HA         HAConfig         `yaml:"ha"`
 	IPAM       IPAMConfig       `yaml:"-"`
 	Warnings   []string         `yaml:"-"`
@@ -52,30 +54,36 @@ type LoggingConfig struct {
 }
 
 type AccessConfig struct {
-	Interface  string           `yaml:"interface"`
-	GatewayIP  string           `yaml:"gateway_ip"`
-	Netmask    string           `yaml:"netmask"`
-	DNS        []string         `yaml:"dns"`
-	DHCP       DHCPConfig       `yaml:"dhcp"`
-	ARPProxy   ARPProxyConfig   `yaml:"arp_proxy"`
-	Forwarding ForwardingConfig `yaml:"forwarding"`
+	Interface string `yaml:"interface"`
+	// DefaultMode is the access mode of an SSID that has no access_mode and no
+	// AP group mode: auth_only (default), tunnel or vlan. Live.
+	DefaultMode string           `yaml:"default_mode"`
+	GatewayIP   string           `yaml:"gateway_ip"`
+	Netmask     string           `yaml:"netmask"`
+	DNS         []string         `yaml:"dns"`
+	DHCP        DHCPConfig       `yaml:"dhcp"`
+	ARPProxy    ARPProxyConfig   `yaml:"arp_proxy"`
+	Forwarding  ForwardingConfig `yaml:"forwarding"`
 }
 
 type DHCPConfig struct {
-	Enabled                  bool     `yaml:"enabled"`
-	RequireAuthorizedSession bool     `yaml:"require_authorized_session"`
-	RecoverFromAuthCache     bool     `yaml:"recover_from_auth_cache"`
-	LeaseTimeSeconds         uint32   `yaml:"lease_time_seconds"`
-	RenewalTimeSeconds       uint32   `yaml:"renewal_time_seconds"`
-	RebindingTimeSeconds     uint32   `yaml:"rebinding_time_seconds"`
-	PCSCFOption120           bool     `yaml:"pcscf_option_120"`
-	Interface                string   `yaml:"-"`
-	Mode                     string   `yaml:"-"`
-	Netmask                  string   `yaml:"-"`
-	Router                   string   `yaml:"-"`
-	ServerIdentifier         string   `yaml:"-"`
-	DNS                      []string `yaml:"-"`
-	StaleRequestAction       string   `yaml:"-"`
+	Enabled                  bool   `yaml:"enabled"`
+	RequireAuthorizedSession bool   `yaml:"require_authorized_session"`
+	RecoverFromAuthCache     bool   `yaml:"recover_from_auth_cache"`
+	LeaseTimeSeconds         uint32 `yaml:"lease_time_seconds"`
+	RenewalTimeSeconds       uint32 `yaml:"renewal_time_seconds"`
+	RebindingTimeSeconds     uint32 `yaml:"rebinding_time_seconds"`
+	PCSCFOption120           bool   `yaml:"pcscf_option_120"`
+	// InterfaceMTU, when set, is sent as DHCP option 26 (interface MTU) so
+	// phones behind a tunnel keep their packets inside the outer path MTU.
+	InterfaceMTU       int      `yaml:"interface_mtu"`
+	Interface          string   `yaml:"-"`
+	Mode               string   `yaml:"-"`
+	Netmask            string   `yaml:"-"`
+	Router             string   `yaml:"-"`
+	ServerIdentifier   string   `yaml:"-"`
+	DNS                []string `yaml:"-"`
+	StaleRequestAction string   `yaml:"-"`
 }
 
 type ARPProxyConfig struct {
@@ -98,6 +106,7 @@ type RadiusConfig struct {
 	Secret               string                     `yaml:"secret"`
 	Clients              []RadiusClient             `yaml:"clients"`
 	VLANID               int                        `yaml:"vlan_id"`
+	RadSec               RadSecConfig               `yaml:"radsec"`
 	AllowedSourceSubnets []string                   `yaml:"allowed_source_subnets"`
 	AuthCache            RadiusAuthCacheConfig      `yaml:"auth_cache"`
 	AccessAccept         RadiusAccessAcceptConfig   `yaml:"access_accept"`

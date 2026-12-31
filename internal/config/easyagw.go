@@ -19,6 +19,30 @@ const (
 	WiFiModeNativeIMS = "native_ims"
 )
 
+// Access modes: how the Wi-Fi reaches the gateway. Chosen per SSID policy
+// (ssids[].access_mode), else per AP client group (radius.clients[].access_mode),
+// else access.default_mode.
+const (
+	// AccessModeAuthOnly is local breakout: the AP only does RADIUS (or RadSec)
+	// with EasyAGW; no S2a, no DHCP, no data path through the gateway.
+	AccessModeAuthOnly = "auth_only"
+	// AccessModeTunnel terminates SoftGRE/EoGRE tunnels from the APs and runs
+	// the DHCP/ARP-proxy/S2a access per tunnel.
+	AccessModeTunnel = "tunnel"
+	// AccessModeVLAN is the original mode: the APs put the SSID on a VLAN
+	// that reaches access.interface.
+	AccessModeVLAN = "vlan"
+)
+
+// ValidAccessMode reports whether m is one of the access modes ("" is not).
+func ValidAccessMode(m string) bool {
+	switch m {
+	case AccessModeAuthOnly, AccessModeTunnel, AccessModeVLAN:
+		return true
+	}
+	return false
+}
+
 // Roles for the HA role input.
 const (
 	RoleActive  = "active"
@@ -59,6 +83,10 @@ type RadiusClient struct {
 	Name   string `yaml:"name"`
 	Source string `yaml:"source"`
 	Secret string `yaml:"secret"`
+	// AccessMode is the default access mode of the SSIDs seen from this AP
+	// group (auth_only, tunnel, vlan); an ssids[].access_mode wins; empty =
+	// access.default_mode.
+	AccessMode string `yaml:"access_mode"`
 }
 
 // SSIDPolicy maps an SSID (from Called-Station-Id) to access policy.
@@ -70,6 +98,9 @@ type SSIDPolicy struct {
 	WiFiMode string `yaml:"wifi_mode"`
 	// VLANID overrides radius.vlan_id for this SSID (0 = use the global one).
 	VLANID int `yaml:"vlan_id"`
+	// AccessMode: auth_only, tunnel or vlan. Empty = the AP group's mode, else
+	// access.default_mode.
+	AccessMode string `yaml:"access_mode"`
 	// APN-AMBR override for sessions on this SSID (kbps). 0 = use gtp.apn_ambr_*.
 	AMBRUplinkKbps   uint32 `yaml:"ambr_uplink_kbps"`
 	AMBRDownlinkKbps uint32 `yaml:"ambr_downlink_kbps"`
@@ -84,10 +115,14 @@ var LiveKeyPrefixes = []string{
 	"radius.allowed_source_subnets",
 	"radius.vlan_id",
 	"access.dhcp.pcscf_option_120",
+	"access.default_mode",
+	"tunnel.allowed_source_subnets",
+	"tunnel.idle_timeout_seconds",
 	"ssids",
 }
 
 func (c *Config) applyEasyAGWDefaults() {
+	c.applyAccessModeDefaults()
 	// The Origin-Host default only applies in HA mode (node name or node loopback set).
 	if c.AAA.STa.OriginHost == "" && c.TWAG.Realm != "" && (c.HA.NodeName != "" || c.HA.NodeLoopback != "") {
 		name := c.HA.NodeName
@@ -170,6 +205,7 @@ func (c *Config) validateEasyAGW() []string {
 			errs = append(errs, path+".vlan_id must be between 0 and 4094")
 		}
 	}
+	errs = append(errs, c.validateAccessModes()...)
 	if (c.TWAG.MCC == "") != (c.TWAG.MNC == "") {
 		errs = append(errs, "twag.mcc and twag.mnc must be set together")
 	}
@@ -444,4 +480,224 @@ func BSSIDFromCalledStationID(v string) net.HardwareAddr {
 		return nil
 	}
 	return mac
+}
+
+// RadSecConfig is the RADIUS over TLS listener (RFC 6614, TCP 2083). It carries
+// both Access-Request and Accounting-Request; the shared secret is the fixed
+// string "radsec" (RFC 6614 2.3), the TLS layer authenticates and encrypts.
+type RadSecConfig struct {
+	Enabled    bool   `yaml:"enabled"`
+	ListenAddr string `yaml:"listen_addr"`
+	// CertFile and KeyFile are the server certificate chain and key (PEM).
+	CertFile string `yaml:"cert_file"`
+	KeyFile  string `yaml:"key_file"`
+	// ClientCAFile is the CA bundle (PEM) that must have issued the AP
+	// client certificates.
+	ClientCAFile string `yaml:"client_ca_file"`
+	// RequireClientCert defaults to true. Setting it to false (a lab only)
+	// accepts any TLS client.
+	RequireClientCert *bool `yaml:"require_client_cert"`
+}
+
+// ClientCertRequired reports require_client_cert with its default (true).
+func (r RadSecConfig) ClientCertRequired() bool {
+	return r.RequireClientCert == nil || *r.RequireClientCert
+}
+
+// AuthOnlyConfig tunes the auth_only (local breakout) mode.
+type AuthOnlyConfig struct {
+	// SessionTimeoutSeconds ends an auth_only session that has had no
+	// RADIUS accounting for this long (0 = radius.access_accept.session_timeout_seconds
+	// + 300 s). The AAA gets a Session-Termination-Request when it ends.
+	SessionTimeoutSeconds int `yaml:"session_timeout_seconds"`
+}
+
+// TunnelConfig is the SoftGRE / EoGRE tunnel terminator (access mode tunnel).
+// It needs the gre, ip_gre and bridge kernel modules and CAP_NET_ADMIN.
+type TunnelConfig struct {
+	Enabled bool `yaml:"enabled"`
+	// LocalIP is the gateway's tunnel endpoint: a configured address of this
+	// host (a /32 that the APs can reach). Required when enabled.
+	LocalIP string `yaml:"local_ip"`
+	// AllowedSourceSubnets are the AP outer source subnets a tunnel may be
+	// learned from. Required when enabled: an empty list would accept any host.
+	AllowedSourceSubnets []string `yaml:"allowed_source_subnets"`
+	// IdleTimeoutSeconds removes a learned tunnel that carried no traffic
+	// (default 300).
+	IdleTimeoutSeconds int `yaml:"idle_timeout_seconds"`
+	// InnerVLANID, when non-zero, accepts only frames carrying this 802.1Q
+	// tag inside the tunnel (the Cisco EoGRE VLAN, the Meraki SSID VLAN) and
+	// strips it; 0 = untagged inside the tunnel.
+	InnerVLANID int `yaml:"inner_vlan_id"`
+	// GREKey, when non-zero, is the GRE key every tunnel must carry (ikey and
+	// okey); 0 = keyless.
+	GREKey uint32 `yaml:"gre_key"`
+	// MTU of the tunnel ports (default 1462 = 1500 - 38: a 1500 byte outer
+	// path minus IP 20, GRE 4, Ethernet 14). 0 = default.
+	MTU int `yaml:"mtu"`
+	// ManageBridge lets the daemon create access.interface as a bridge, set it
+	// up and put access.gateway_ip on it (default true).
+	ManageBridge *bool `yaml:"manage_bridge"`
+	// PortIsolation sets the bridge port isolated flag on every tunnel port
+	// so phones on different APs (and the same AP) cannot reach each other
+	// through the bridge (default true).
+	PortIsolation *bool `yaml:"port_isolation"`
+	// ReflectKeepalive answers Cisco style GRE keepalives (default true).
+	ReflectKeepalive *bool `yaml:"reflect_keepalive"`
+}
+
+func boolOr(p *bool, d bool) bool {
+	if p == nil {
+		return d
+	}
+	return *p
+}
+
+// ManageBridgeOn, PortIsolationOn and ReflectKeepaliveOn give the defaulted booleans.
+func (t TunnelConfig) ManageBridgeOn() bool     { return boolOr(t.ManageBridge, true) }
+func (t TunnelConfig) PortIsolationOn() bool    { return boolOr(t.PortIsolation, true) }
+func (t TunnelConfig) ReflectKeepaliveOn() bool { return boolOr(t.ReflectKeepalive, true) }
+
+// ResolveAccessMode picks the access mode of an authentication: the SSID
+// policy, else the AP group (radius.clients), else the default.
+func ResolveAccessMode(def string, clients []RadiusClient, ssids []SSIDPolicy, apIP net.IP, ssid string) string {
+	if p, ok := PolicyFor(ssids, ssid); ok && p.AccessMode != "" {
+		return p.AccessMode
+	}
+	if apIP != nil {
+		best, bestBits := "", -1
+		for _, cl := range clients {
+			n, err := ParseClientSource(cl.Source)
+			if err != nil || !n.Contains(apIP) {
+				continue
+			}
+			if ones, _ := n.Mask.Size(); ones > bestBits {
+				best, bestBits = cl.AccessMode, ones
+			}
+		}
+		if best != "" {
+			return best
+		}
+	}
+	if def == "" {
+		// A caller that never set the default (the config loader always does,
+		// to auth_only) keeps the original behaviour.
+		return AccessModeVLAN
+	}
+	return def
+}
+
+// NeedsS2a reports whether any configured path can use S2a (so the S2a and
+// gtp0 health checks matter): a tunnel or vlan mode anywhere.
+func (c *Config) NeedsS2a() bool {
+	if c.Access.DefaultMode != AccessModeAuthOnly {
+		return true
+	}
+	for _, cl := range c.Radius.Clients {
+		if cl.AccessMode != "" && cl.AccessMode != AccessModeAuthOnly {
+			return true
+		}
+	}
+	for _, p := range c.SSIDs {
+		if p.AccessMode != "" && p.AccessMode != AccessModeAuthOnly {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Config) usesMode(mode string) bool {
+	if c.Access.DefaultMode == mode {
+		return true
+	}
+	for _, cl := range c.Radius.Clients {
+		if cl.AccessMode == mode {
+			return true
+		}
+	}
+	for _, p := range c.SSIDs {
+		if p.AccessMode == mode {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Config) applyAccessModeDefaults() {
+	if c.Access.DefaultMode == "" {
+		c.Access.DefaultMode = AccessModeAuthOnly
+	}
+	if c.Radius.RadSec.ListenAddr == "" {
+		c.Radius.RadSec.ListenAddr = "0.0.0.0:2083"
+	}
+	if c.AuthOnly.SessionTimeoutSeconds == 0 {
+		c.AuthOnly.SessionTimeoutSeconds = c.Radius.AccessAccept.SessionTimeoutSeconds + 300
+	}
+	if c.Tunnel.IdleTimeoutSeconds == 0 {
+		c.Tunnel.IdleTimeoutSeconds = 300
+	}
+	if c.Tunnel.MTU == 0 {
+		c.Tunnel.MTU = 1462
+	}
+}
+
+func (c *Config) validateAccessModes() []string {
+	var errs []string
+	if !ValidAccessMode(c.Access.DefaultMode) {
+		errs = append(errs, "access.default_mode must be auth_only, tunnel or vlan")
+	}
+	for i, cl := range c.Radius.Clients {
+		if cl.AccessMode != "" && !ValidAccessMode(cl.AccessMode) {
+			errs = append(errs, fmt.Sprintf("radius.clients[%d].access_mode must be auth_only, tunnel or vlan", i))
+		}
+	}
+	for i, p := range c.SSIDs {
+		if p.AccessMode != "" && !ValidAccessMode(p.AccessMode) {
+			errs = append(errs, fmt.Sprintf("ssids[%d].access_mode must be auth_only, tunnel or vlan", i))
+		}
+	}
+	if c.AuthOnly.SessionTimeoutSeconds < 0 {
+		errs = append(errs, "auth_only.session_timeout_seconds must be 0 or greater")
+	}
+	if rs := c.Radius.RadSec; rs.Enabled {
+		if rs.CertFile == "" || rs.KeyFile == "" {
+			errs = append(errs, "radius.radsec.cert_file and key_file are required when radsec is enabled")
+		}
+		if rs.ClientCertRequired() && rs.ClientCAFile == "" {
+			errs = append(errs, "radius.radsec.client_ca_file is required unless require_client_cert is false")
+		}
+		if _, _, err := net.SplitHostPort(rs.ListenAddr); err != nil {
+			errs = append(errs, "radius.radsec.listen_addr is invalid: "+err.Error())
+		}
+	}
+	t := c.Tunnel
+	if c.usesMode(AccessModeTunnel) && !t.Enabled {
+		errs = append(errs, "tunnel.enabled must be true when an access mode is tunnel")
+	}
+	if t.InnerVLANID < 0 || t.InnerVLANID > 4094 {
+		errs = append(errs, "tunnel.inner_vlan_id must be between 0 and 4094")
+	}
+	if t.IdleTimeoutSeconds < 0 {
+		errs = append(errs, "tunnel.idle_timeout_seconds must be 0 or greater")
+	}
+	if t.MTU < 576 || t.MTU > 9000 {
+		errs = append(errs, "tunnel.mtu must be between 576 and 9000")
+	}
+	if c.Access.DHCP.InterfaceMTU != 0 && (c.Access.DHCP.InterfaceMTU < 576 || c.Access.DHCP.InterfaceMTU > 9000) {
+		errs = append(errs, "access.dhcp.interface_mtu must be 0 or between 576 and 9000")
+	}
+	if t.Enabled {
+		if ip := net.ParseIP(t.LocalIP); ip == nil || ip.To4() == nil {
+			errs = append(errs, "tunnel.local_ip must be an IPv4 address")
+		}
+		if len(t.AllowedSourceSubnets) == 0 {
+			errs = append(errs, "tunnel.allowed_source_subnets is required when the tunnel is enabled (an empty list would let any host open a tunnel)")
+		}
+		for i, cidr := range t.AllowedSourceSubnets {
+			if _, _, err := net.ParseCIDR(cidr); err != nil {
+				errs = append(errs, fmt.Sprintf("tunnel.allowed_source_subnets[%d] must be a valid CIDR", i))
+			}
+		}
+	}
+	return errs
 }

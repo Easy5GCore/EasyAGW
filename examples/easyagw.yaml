@@ -14,12 +14,14 @@ logging:
 
 access:
   interface: eth1
+  default_mode: auth_only         # LIVE. auth_only | tunnel | vlan, see Access modes below
   gateway_ip: 10.10.60.1          # virtual gateway, answered by whichever node is active
   netmask: 255.255.255.0
   dns: [10.10.0.53, 10.10.0.54]
   dhcp:
     enabled: true
     lease_time_seconds: 600
+    interface_mtu: 0              # tunnel/vlan: DHCP option 26 for phones (e.g. 1400); 0 = do not send
     # LIVE. Deliver the P-CSCF list of a native_ims session as DHCP option 120 (RFC 3361).
     pcscf_option_120: false
   arp_proxy: {enabled: true}
@@ -38,6 +40,13 @@ radius:
   vlan_id: 60                               # LIVE, default VLAN
   accounting: {enabled: true, listen_addr: 0.0.0.0:1813}
   dynamic_authorization: {default_port: 3799}
+  radsec:                        # SITE. RADIUS over TLS (RFC 6614); same handlers; the secret is the fixed string "radsec"
+    enabled: false
+    listen_addr: 0.0.0.0:2083
+    cert_file: /etc/easyagw/radsec/server.pem
+    key_file: /etc/easyagw/radsec/server.key
+    client_ca_file: /etc/easyagw/radsec/ap-ca.pem   # CA that signed the AP/controller client certificates
+    require_client_cert: true
 
 # LIVE. SSID policy: the SSID is taken from Called-Station-Id ("AA-BB-CC-DD-EE-FF:Hotspot").
 # ambr_uplink_kbps / ambr_downlink_kbps: APN-AMBR for the SSID (0 = gtp.apn_ambr_*).
@@ -75,6 +84,32 @@ routing:
   disable_rp_filter: true
   policy_routing: true
   policy_table: 210
+
+# ---- Access modes: how the Wi-Fi reaches the gateway (no VLAN needed for the first two) ----
+# Chosen per SSID (ssids[].access_mode), else per AP group (radius.clients[].access_mode), else access.default_mode.
+#   auth_only  DEFAULT. The AP keeps its own network (local breakout). The AP sends RADIUS (UDP 1812/1813) or RadSec
+#              (TCP 2083) to this gateway; the gateway relays EAP-AKA/AKA' over STa and returns the MSK. No S2a, no DHCP,
+#              no GTP, no VLAN. Accounting is recorded; Disconnect/CoA still releases.
+#   tunnel     SoftGRE / EoGRE (GRE 0x6558) from APs or controllers over any IP network to tunnel.local_ip. Per tunnel the
+#              gateway runs DHCP/ARP proxy/S2a as if it were an access VLAN. Needs tunnel.enabled.
+#   vlan       The 802.1Q VLAN to access.interface (previous behaviour).
+# Example per-SSID / per-group choices (add access_mode to the entries above):
+#   ssids:    - {ssid: Guest, apn: wifi, wifi_mode: internet_via_epdg, access_mode: auth_only}
+#   clients:  - {name: eogre-aps, source: 198.51.100.0/24, secret: change-me, access_mode: tunnel}
+auth_only:
+  session_timeout_seconds: 4200  # SITE. A session without accounting for this long is ended (STR sent)
+
+tunnel:                        # SITE except the two LIVE keys. Only used when a mode is tunnel.
+  enabled: false
+  local_ip: 192.0.2.50                       # the gateway /32 the APs tunnel to; must be on this host, answer ping
+  allowed_source_subnets: [198.51.100.0/24]  # LIVE. AP/controller outer source addresses; keep tight, GRE has no authentication
+  idle_timeout_seconds: 300                  # LIVE. A tunnel without packets is removed (the AP's next packet recreates it)
+  inner_vlan_id: 0                           # 0 = untagged inside the tunnel; N = only 802.1Q tag N is accepted
+  gre_key: 0                                 # 0 = no key; else the key both sides must use
+  mtu: 1462                                  # gateway side port MTU. Inner 1500 needs an outer path of 1538+
+  manage_bridge: true                        # create access.interface as a bridge (no IP, fixed MAC) and enslave the tunnels
+  port_isolation: true                       # APs and their clients cannot talk to each other across tunnels
+  reflect_keepalive: true                    # answer the Cisco GRE-in-GRE keepalive (ICMP echo is answered by the kernel)
 
 # Admin API and /metrics. Loopback unless allow_non_loopback is set.
 admin:

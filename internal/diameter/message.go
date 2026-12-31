@@ -41,6 +41,7 @@ const (
 	avpFailedAVP                   uint32 = 279
 	avpDestinationRealm            uint32 = 283
 	avpDestinationHost             uint32 = 293
+	avpTerminationCause            uint32 = 295
 	avpOriginRealm                 uint32 = 296
 	avpExperimentalResult          uint32 = 297
 	avpExperimentalResultCode      uint32 = 298

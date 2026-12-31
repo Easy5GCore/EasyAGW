@@ -24,6 +24,13 @@ var (
 	RadiusAPResponses = Default.NewCounter("easyagw_radius_ap_responses_total", "RADIUS responses per AP by code (accept, reject, challenge).", "ap", "code")
 	RadiusDropped     = Default.NewCounter("easyagw_radius_dropped_total", "RADIUS packets dropped before processing by reason (unauthorized_source).", "reason")
 
+	AccessModeSessions = Default.NewCounter("easyagw_access_mode_sessions_total", "Sessions by access mode (auth_only, tunnel, vlan) and event (created, ended, str_ok, str_error).", "mode", "event")
+
+	RadSecConns   = Default.NewCounter("easyagw_radsec_connections_total", "RadSec TLS connections by result (accepted, tls_error, rejected).", "result")
+	RadSecPackets = Default.NewCounter("easyagw_radsec_packets_total", "RADIUS packets on RadSec by kind (access_request, accounting_request, malformed).", "kind")
+
+	TunnelEvents = Default.NewCounter("easyagw_tunnel_events_total", "GRE tunnel events (learned, removed_idle, rejected_source, rejected_frame, keepalive_reflected, error).", "event")
+
 	DMTotal = Default.NewCounter("easyagw_dm_total", "RADIUS Disconnect/CoA to APs by kind (disconnect, coa) and result (ack, nak, timeout, error).", "kind", "result")
 
 	ConfigReloadTotal = Default.NewCounter("easyagw_config_reload_total", "Configuration reloads by source (sighup, api) and result (ok, error).", "source", "result")

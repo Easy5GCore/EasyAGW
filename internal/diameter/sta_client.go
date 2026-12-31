@@ -24,6 +24,13 @@ type STaClient interface {
 	Status() STaStatus
 }
 
+// STaTerminator is implemented by clients that can end an STa session with a
+// Session-Termination-Request (RFC 6733 8.4). It is separate from STaClient so
+// that test doubles need not implement it.
+type STaTerminator interface {
+	TerminateSession(ctx context.Context, sessionID, userName string) error
+}
+
 type STaDisconnectEvent struct {
 	Command   string
 	SessionID string
@@ -252,6 +259,47 @@ func (c *STaDiameterClient) ExchangeEAP(ctx context.Context, req STaEAPRequest) 
 		return nil, err
 	}
 	return c.eapExchangeResult(req, sessionID, answer), nil
+}
+
+// diameterLogout is the Termination-Cause DIAMETER_LOGOUT (RFC 6733 8.15).
+const diameterLogout = 1
+
+// TerminateSession sends an STR for an STa session and waits for the STA. The
+// AAA then releases the session and, if it was the user's last one, deregisters
+// the user at the HSS. It is how an auth_only session (no S6b from a PGW ever
+// ends the STa session) is closed.
+func (c *STaDiameterClient) TerminateSession(ctx context.Context, sessionID, userName string) error {
+	if sessionID == "" {
+		return fmt.Errorf("sta terminate requires a session id")
+	}
+	if err := c.waitOpen(ctx); err != nil {
+		return err
+	}
+	msg := c.newRequest(commandSTR, c.cfg.AuthApplicationID, true, []avp{
+		utf8AVP(avpSessionID, 0, sessionID),
+		uint32AVP(avpAuthApplicationID, 0, c.cfg.AuthApplicationID),
+		utf8AVP(avpOriginHost, 0, c.cfg.OriginHost),
+		utf8AVP(avpOriginRealm, 0, c.cfg.OriginRealm),
+		utf8AVP(avpDestinationRealm, 0, c.cfg.DestinationRealm),
+		uint32AVP(avpTerminationCause, 0, diameterLogout),
+	})
+	if c.cfg.DestinationHost != "" {
+		msg.AVPs = append(msg.AVPs, utf8AVP(avpDestinationHost, 0, c.cfg.DestinationHost))
+	}
+	if userName != "" {
+		msg.AVPs = append(msg.AVPs, utf8AVP(avpUserName, 0, userName))
+	}
+	c.log.Info("STa session termination request sent", "session_id", sessionID, "command", "STR")
+	answer, err := c.sendRequest(ctx, msg)
+	if err != nil {
+		return err
+	}
+	rc, _ := avpUint32(answer.AVPs, avpResultCode, 0)
+	// 5002 DIAMETER_UNKNOWN_SESSION_ID: the AAA no longer has it, which is the goal.
+	if rc != 2001 && rc != 5002 {
+		return fmt.Errorf("STA result code %d", rc)
+	}
+	return nil
 }
 
 func (c *STaDiameterClient) newDER(sessionID, userName, apn string, eapPayload []byte) message {
@@ -1035,6 +1083,12 @@ func (c *StubSTaClient) ExchangeEAP(_ context.Context, req STaEAPRequest) (*STaE
 		APN:        req.APN,
 		Reason:     "stub accepted",
 	}, nil
+}
+
+// TerminateSession records nothing: the stub has no AAA.
+func (c *StubSTaClient) TerminateSession(_ context.Context, sessionID, _ string) error {
+	c.log.Info("STa session termination request sent", "session_id", sessionID, "command", "STR")
+	return nil
 }
 
 func (c *StubSTaClient) Status() STaStatus {

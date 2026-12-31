@@ -39,6 +39,8 @@ type liveState struct {
 	sub     config.SubscriberConfig
 	ssids   []config.SSIDPolicy
 	allowed []*net.IPNet
+	// defaultMode is access.default_mode (live).
+	defaultMode string
 }
 
 type Server struct {
@@ -73,6 +75,20 @@ func (s *Server) SetSSIDPolicy(ssids []config.SSIDPolicy) {
 	s.state.Store(&cur)
 }
 
+// SetDefaultAccessMode installs access.default_mode (live).
+func (s *Server) SetDefaultAccessMode(mode string) {
+	cur := *s.lv()
+	cur.defaultMode = mode
+	s.state.Store(&cur)
+}
+
+// AccessModeFor resolves the access mode for an AP (its source address) and an
+// SSID: ssids[].access_mode, else radius.clients[].access_mode, else the default.
+func (s *Server) AccessModeFor(ap net.Addr, ssid string) string {
+	lv := s.lv()
+	return config.ResolveAccessMode(lv.defaultMode, lv.cfg.Clients, lv.ssids, net.ParseIP(radiusSourceIP(ap)), ssid)
+}
+
 // Reload applies the live RADIUS keys (secrets, clients, allowed sources,
 // VLAN, SSID policy). Listener addresses and enable
 // flags are site keys and keep their running values.
@@ -89,7 +105,7 @@ func (s *Server) Reload(cfg config.RadiusConfig, sub config.SubscriberConfig, ss
 	if cfg.VLANID == 0 {
 		cfg.VLANID = radiusDefaultVLANID
 	}
-	s.state.Store(&liveState{cfg: cfg, sub: sub, ssids: append([]config.SSIDPolicy(nil), ssids...), allowed: parseAllowedSources(cfg.AllowedSourceSubnets, s.log)})
+	s.state.Store(&liveState{cfg: cfg, sub: sub, ssids: append([]config.SSIDPolicy(nil), ssids...), allowed: parseAllowedSources(cfg.AllowedSourceSubnets, s.log), defaultMode: old.defaultMode})
 }
 
 // secretSource resolves the shared secret per client (AP) at packet time so
@@ -335,13 +351,28 @@ func (s *Server) handle(w radiustransport.ResponseWriter, r *radiustransport.Req
 		s.reject(w, r, req, err.Error())
 		return
 	}
-	vlanID := s.lv().cfg.VLANID
-	if hasPolicy && policy.VLANID > 0 {
-		vlanID = policy.VLANID
+	// vlan: the AP puts the SSID on the gateway's VLAN. tunnel: the SSID travels
+	// in the tunnel, a VLAN attribute only when the policy names one (an inner
+	// VLAN on controllers that take it from RADIUS). auth_only: the AP keeps
+	// the phone on its own network, no VLAN attribute at all.
+	vlanID := 0
+	switch req.AccessMode {
+	case config.AccessModeAuthOnly:
+	case config.AccessModeTunnel:
+		if hasPolicy {
+			vlanID = policy.VLANID
+		}
+	default:
+		vlanID = s.lv().cfg.VLANID
+		if hasPolicy && policy.VLANID > 0 {
+			vlanID = policy.VLANID
+		}
 	}
-	if err := addVLAN(accept, vlanID); err != nil {
-		s.reject(w, r, req, err.Error())
-		return
+	if vlanID > 0 {
+		if err := addVLAN(accept, vlanID); err != nil {
+			s.reject(w, r, req, err.Error())
+			return
+		}
 	}
 	if resp != nil && len(resp.EAPPayload) > 0 {
 		_ = rfc2869.EAPMessage_Set(accept, resp.EAPPayload)
@@ -382,6 +413,7 @@ func (s *Server) handle(w radiustransport.ResponseWriter, r *radiustransport.Req
 		"vlan_id", vlanID,
 		"ssid", req.SSID,
 		"wifi_mode", req.WiFiMode,
+		"access_mode", req.AccessMode,
 		"session_timeout_seconds", s.lv().cfg.AccessAccept.SessionTimeoutSeconds,
 		"termination_action", s.lv().cfg.AccessAccept.TerminationAction,
 		"idle_timeout_seconds", s.lv().cfg.AccessAccept.IdleTimeoutSeconds,
@@ -441,6 +473,7 @@ func (s *Server) accountingRequest(packet *radiustransport.Packet, remoteAddr ne
 	}
 	eventTimestamp := rfc2869.EventTimestamp_Get(packet)
 	return lifecycle.AccountingRequest{
+		AccessMode:         s.AccessModeFor(remoteAddr, config.SSIDFromCalledStationID(rfc2865.CalledStationID_GetString(packet))),
 		StatusType:         accountingStatus(status),
 		UserName:           username,
 		IMSI:               imsiFromNAI(username),
@@ -696,6 +729,7 @@ func (s *Server) eapRequest(packet *radiustransport.Packet, remoteAddr net.Addr)
 		ambrUL, ambrDL = policy.AMBRUplinkKbps, policy.AMBRDownlinkKbps
 	}
 	return lifecycle.EAPRequest{
+		AccessMode:       s.AccessModeFor(remoteAddr, ssid),
 		SessionID:        rfc2865.State_GetString(packet),
 		IMSI:             imsi,
 		MACAddress:       mac,

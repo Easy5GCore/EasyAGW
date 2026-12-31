@@ -16,6 +16,7 @@ import (
 	"github.com/vectorcore/twag/internal/config"
 	"github.com/vectorcore/twag/internal/diameter"
 	"github.com/vectorcore/twag/internal/events"
+	"github.com/vectorcore/twag/internal/gretunnel"
 	"github.com/vectorcore/twag/internal/gtp"
 	"github.com/vectorcore/twag/internal/ha"
 	"github.com/vectorcore/twag/internal/lifecycle"
@@ -36,6 +37,8 @@ type runtime struct {
 	access   *accessside.Manager
 	lc       *lifecycle.Service
 	sessions *session.Manager
+	tunnels  *tunnelRuntime
+	radsec   *radiusserver.RadSecServer
 
 	mu     sync.Mutex
 	active bool
@@ -68,12 +71,34 @@ func (r *runtime) reconcile(ctx context.Context, role string) error {
 
 func (r *runtime) activateLocked(ctx context.Context) error {
 	r.log.Info("activating: starting access side and RADIUS listeners")
+	if r.tunnels != nil {
+		if err := r.tunnels.prepare(); err != nil {
+			return fmt.Errorf("prepare tunnel bridge: %w", err)
+		}
+	}
 	if err := r.access.Start(ctx); err != nil {
 		return fmt.Errorf("start access side: %w", err)
 	}
 	if err := r.radius.Start(ctx); err != nil {
 		_ = r.access.Stop()
 		return fmt.Errorf("start RADIUS: %w", err)
+	}
+	if r.radsec != nil {
+		if err := r.radsec.Start(ctx); err != nil {
+			_ = r.radius.Stop(ctx)
+			_ = r.access.Stop()
+			return fmt.Errorf("start RadSec: %w", err)
+		}
+	}
+	if r.tunnels != nil {
+		if err := r.tunnels.start(ctx); err != nil {
+			if r.radsec != nil {
+				_ = r.radsec.Stop(ctx)
+			}
+			_ = r.radius.Stop(ctx)
+			_ = r.access.Stop()
+			return fmt.Errorf("start GRE tunnels: %w", err)
+		}
 	}
 	r.active = true
 	// Tell the AP VLAN that the virtual gateway moved to this node.
@@ -95,8 +120,16 @@ func (r *runtime) deactivateLocked(ctx context.Context) {
 		return
 	}
 	r.log.Info("deactivating: stopping RADIUS listeners and access side")
+	if r.radsec != nil {
+		if err := r.radsec.Stop(ctx); err != nil {
+			r.log.Warn("stop RadSec failed", "error", err)
+		}
+	}
 	if err := r.radius.Stop(ctx); err != nil {
 		r.log.Warn("stop RADIUS failed", "error", err)
+	}
+	if r.tunnels != nil {
+		r.tunnels.stop()
 	}
 	// Sessions of a node that is no longer active are released at the PGW.
 	if err := r.lc.Shutdown(ctx); err != nil {
@@ -123,8 +156,26 @@ func (r *runtime) adminDeps(cfg *config.Config, cm *admin.ConfigManager, hm *ha.
 		Listeners: func() admin.Listeners {
 			a, c := rs.ListenAddrs()
 			on := r.isActive()
-			return admin.Listeners{RadiusAuth: a, RadiusAcct: c, AuthBound: rs.Running(), AcctBound: rs.Running() && cfg.Radius.Accounting.Enabled,
+			l := admin.Listeners{RadiusAuth: a, RadiusAcct: c, AuthBound: rs.Running(), AcctBound: rs.Running() && cfg.Radius.Accounting.Enabled,
 				DHCP: on && cfg.Access.DHCP.Enabled, ARPProxy: on && cfg.Access.ARPProxy.Enabled}
+			if cfg.Radius.RadSec.Enabled {
+				l.RadSec = cfg.Radius.RadSec.ListenAddr
+				l.RadSecBound = on && r.radsec != nil && r.radsec.Addr() != ""
+			}
+			return l
+		},
+		NeedsS2a: cfg.NeedsS2a,
+		Tunnels: func() (bool, []gretunnel.View) {
+			if r.tunnels == nil {
+				return false, nil
+			}
+			var macs []string
+			for _, x := range r.sessions.List() {
+				if x.MACAddress != "" {
+					macs = append(macs, x.MACAddress)
+				}
+			}
+			return r.tunnels.view(macs)
 		},
 		Release: func(ctx context.Context, imsi, mac string) (admin.ReleaseResult, error) {
 			return releaseSession(ctx, r.sessions, lc, authz, imsi, mac)
@@ -222,6 +273,23 @@ func registerMetrics(sm *session.Manager, sta *diameter.STaDiameterClient, pgwc 
 		out := make([]metrics.Sample, 0, len(counts))
 		for m, n := range counts {
 			out = append(out, metrics.Sample{Labels: map[string]string{"wifi_mode": m}, Value: n})
+		}
+		return out
+	})
+	metrics.Default.NewGaugeFunc("easyagw_sessions_active_by_access_mode", "Active sessions by access mode (auth_only, tunnel, vlan).", func() []metrics.Sample {
+		counts := map[string]float64{}
+		for _, s := range sm.List() {
+			if s.State == session.Active {
+				m := s.AccessMode
+				if m == "" {
+					m = config.AccessModeVLAN
+				}
+				counts[m]++
+			}
+		}
+		out := make([]metrics.Sample, 0, len(counts))
+		for m, n := range counts {
+			out = append(out, metrics.Sample{Labels: map[string]string{"access_mode": m}, Value: n})
 		}
 		return out
 	})
