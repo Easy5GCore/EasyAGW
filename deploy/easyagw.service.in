@@ -1,0 +1,38 @@
+# The EasyAGW daemon (deploy/install.sh). Runs as an unprivileged user with the three capabilities it needs:
+# CAP_NET_ADMIN (the gtp0 link, routes, rules), CAP_NET_RAW (the DHCP and ARP sockets on the access NIC) and
+# CAP_NET_BIND_SERVICE (UDP 67). The kernel module gtp is loaded as root by the "+" line below.
+[Unit]
+Description=EasyAGW access gateway (TWAG, Hotspot 2.0)
+Documentation=https://github.com/Easy5GCore/EasyAGW
+After=network-online.target systemd-networkd.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=easyagw
+Group=easyagw
+ExecStartPre=+/usr/sbin/modprobe gtp
+ExecStart=/usr/local/bin/easyagw -c /etc/easyagw/config.yaml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+LimitNOFILE=1048576
+# /run/easyagw holds the HA role file; it stays across a restart of the daemon (the controller wrote it)
+RuntimeDirectory=easyagw
+RuntimeDirectoryPreserve=yes
+StateDirectory=easyagw
+LogsDirectory=easyagw
+ProtectSystem=full
+ReadWritePaths=/etc/easyagw
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

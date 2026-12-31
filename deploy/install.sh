@@ -1,0 +1,302 @@
+#!/usr/bin/env bash
+# Builds and installs the EasyAGW gateway on this host: the daemon (easyagw) and its management API (easyagw-api),
+# both from one commit of this repository, with the daemon's config rendered from the site file.
+#
+#   sudo deploy/install.sh [--site FILE] [--ha] [--ref TAG --commit SHA | --binary FILE [--api-binary FILE]] [--dry-run | --print]
+#   sudo deploy/install.sh --rollback
+#
+#   --site FILE   the host's settings (default /etc/easyagw-kit/site.env; start from deploy/site.env.example)
+#   --ha          this host is a node of a gateway HA pair (also implied by NODE_ID in the site file): everything is
+#                 installed, enabled, and started as standby; the HA controller makes one node active
+#   --ref REF     build this tag, branch or commit of the checkout (fetched from origin when unknown). Needs --commit
+#   --commit SHA  the full 40-character commit REF must name. The install is refused when it names another one: a tag
+#                 can be moved, a commit cannot. Without --ref the checkout's HEAD is built (it must be clean)
+#   --binary F    install this daemon binary instead of building one (a release bundle: no toolchain, no internet).
+#                 --api-binary F does the same for the management API. With --commit the binary must say that commit
+#   --rollback    put the previous build back (kept by the last upgrade) and restart the daemon
+#   --dry-run     render the files into a temporary directory and show how they differ from the installed ones; build,
+#                 write and start nothing
+#   --print       as --dry-run, but print the rendered files (no root needed)
+#   --no-api      do not install the management API (deploy/api.sh); it is skipped when run by EasyManager
+#   --owner-preseed F  claim at birth: F is the owner preseed EasyManager made for this node (the verifier of a secret it
+#                 keeps; the node never holds the secret). The management API takes it on its first start; F is shredded
+#   --release-owner  as root: take this host back from EasyManager
+#
+# PREFIX (default /opt/easyagw) can be set in the environment. A file you edited by hand is kept: the new version is
+# written next to it as <file>.new. The daemon's config is rendered from the site file; its live keys (the SSID
+# table, the per-AP secrets, the log level) are kept from the installed file, because the daemon's config API owns them.
+# shellcheck source-path=SCRIPTDIR disable=SC2034,SC2153
+set -euo pipefail
+shopt -u patsub_replacement 2>/dev/null || true
+
+ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+D=$ROOT/deploy
+SITE=/etc/easyagw-kit/site.env
+HA=0 DRY=0 PRINT=0 NOAPI=0 REF='' COMMIT='' BINARY='' APIBINARY='' ROLLBACK=0 PRESEED=''
+while [ $# -gt 0 ]; do
+	case $1 in
+	--site) SITE=${2:?--site needs a file}; shift 2 ;;
+	--ha) HA=1; shift ;;
+	--ref) REF=${2:?--ref needs a tag, branch or commit}; shift 2 ;;
+	--commit) COMMIT=${2:?--commit needs the full commit}; shift 2 ;;
+	--binary) BINARY=${2:?--binary needs a file}; shift 2 ;;
+	--api-binary) APIBINARY=${2:?--api-binary needs a file}; shift 2 ;;
+	--rollback) ROLLBACK=1; shift ;;
+	--dry-run) DRY=1; shift ;;
+	--print) DRY=1 PRINT=1; shift ;;
+	--no-api) NOAPI=1; shift ;;
+	--owner-preseed) PRESEED=${2:?--owner-preseed needs the preseed file}; shift 2 ;;
+	--release-owner) RELEASE_OWNER=1; shift ;;
+	-h | --help) sed -n '2,/^set -euo/{/^set -euo/d;/^# shellcheck/d;p}' "$0"; exit 0 ;;
+	*) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
+	esac
+done
+# shellcheck source=lib.sh
+. "$D/lib.sh"
+[ "$DRY" = 1 ] || owner_guard
+[ "$(id -u)" = 0 ] || [ "$DRY" = 1 ] || die "run as root"
+if [ -n "$REF" ] || [ -n "$COMMIT" ]; then
+	[ -n "$REF" ] && [ -n "$COMMIT" ] || [ -n "$BINARY" ] || die "--ref and --commit go together (the commit the ref must name)"
+fi
+[ -z "$BINARY" ] || [ -z "$REF" ] || die "--binary and --ref are two ways to get the daemon: give one"
+
+BIN=/usr/local/bin/easyagw
+API_BIN=/usr/local/bin/easyagw-api
+PREV=$KIT_STATE/prev
+CFG=/etc/easyagw/config.yaml
+UNIT=easyagw.service
+
+# --- rollback: no site file needed
+if [ "$ROLLBACK" = 1 ]; then
+	[ "$DRY" = 1 ] && { echo "would put $PREV/easyagw back as $BIN and restart $UNIT"; exit 0; }
+	[ -x "$PREV/easyagw" ] || die "there is no previous build under $PREV (an upgrade keeps one)"
+	say "rolling back to $(sed -n 's/^version=//p' "$PREV/build.info") ($(bin_commit "$PREV/easyagw"))"
+	cur=$(mktemp -d)
+	cp -p "$BIN" "$cur/easyagw"
+	[ ! -x "$API_BIN" ] || cp -p "$API_BIN" "$cur/easyagw-api"
+	{ echo "version=$(sed -n 's/^version=//p' "$KIT_STATE/current.info")"; echo "commit=$(bin_commit "$BIN")"; } >"$cur/build.info"
+	install -m 0755 "$PREV/easyagw" "$BIN"
+	[ ! -x "$PREV/easyagw-api" ] || install -m 0755 "$PREV/easyagw-api" "$API_BIN"
+	cp -p "$PREV/build.info" "$KIT_STATE/current.info"
+	rm -rf -- "$PREV"
+	mv "$cur" "$PREV"
+	systemctl restart "$UNIT"
+	if [ -x "$API_BIN" ]; then
+		# the API restarts itself: detached, so this script and the job that runs it end first
+		systemd-run --on-active=3 --unit=easyagw-api-rollback systemctl restart easyagw-api.service >/dev/null 2>&1 || true
+	fi
+	say "rolled back; the build that was running is kept under $PREV for another rollback"
+	exit 0
+fi
+
+[ -z "$PRESEED" ] || owner_preseed_install "$PRESEED"
+[ -f "$SITE" ] || die "no site file $SITE (copy deploy/site.env.example there and fill it in)"
+read_site "$SITE"
+check_site
+[ -z "$NODE_ID" ] || HA=1
+[ "$HA" = 0 ] || need_set NODE_LOOPBACK
+
+# --- render everything into a staging directory first
+A=$ACCESS_IF
+[ -z "$ACCESS_VLAN" ] || A=$ACCESS_IF.$ACCESS_VLAN
+join() { local IFS=,; echo "$*"; }
+# shellcheck disable=SC2086
+DNS_LIST=$(join $ACCESS_DNS | sed 's/,/, /g')
+# shellcheck disable=SC2086
+AP_LIST=$(join $AP_SUBNETS | sed 's/,/, /g')
+STA_ORIGIN='' GTP_LOCAL='' HA_NODE_LOOPBACK=''
+[ "$STA_IDENTITY" = node ] || STA_ORIGIN="    origin_host: twag.$REALM"$'\n'
+[ "$S2A_SOURCE" = node ] || GTP_LOCAL="  local_gtpc_ip: $TWAG_IP"$'\n'"  local_gtpu_ip: $TWAG_IP"$'\n'
+[ -z "$NODE_LOOPBACK" ] || HA_NODE_LOOPBACK="  node_loopback: $NODE_LOOPBACK"$'\n'
+INITIAL_ROLE=active
+[ "$HA" = 0 ] || INITIAL_ROLE=standby
+render() { # render <template> <out>
+	local t
+	t=$(cat "$1"
+		echo x)
+	t=${t%x}
+	local k v
+	for k in NODE_NAME REALM WLAN_REALM MCC MNC ACCESS_GATEWAY_IP ACCESS_NETMASK DHCP_LEASE_SEC TWAG_IP DEFAULT_APN AAA_IP AAA_PORT \
+		PGW_GTPC_IP GTP_TABLE DNS_LIST AP_LIST STA_ORIGIN GTP_LOCAL HA_NODE_LOOPBACK INITIAL_ROLE; do
+		v=${!k}
+		t=${t//@$k@/$v}
+	done
+	t=${t//@ACCESS_IFNAME@/$A}
+	t=${t//@DHCP_RENEW@/$((DHCP_LEASE_SEC / 2))}
+	t=${t//@DHCP_REBIND@/$((DHCP_LEASE_SEC * 7 / 8))}
+	t=${t//@RADIUS_VLAN@/${ACCESS_VLAN:-10}}
+	t=${t//@PGW_GTPU_IP@/${PGW_GTPU_IP:-$PGW_GTPC_IP}}
+	if grep -n '@[A-Z0-9_]*@' <<<"${t//@RADIUS_SECRET@/}" >&2; then die "unfilled value in $(basename "$1")"; fi
+	t=${t//@RADIUS_SECRET@/$RADIUS_SECRET}
+	mkdir -p "$(dirname "$2")"
+	printf '%s' "$t" >"$2"
+}
+ST=$(mktemp -d)
+trap 'rm -rf -- "$ST"' EXIT
+render "$D/easyagw.yaml.in" "$ST/config.yaml"
+render "$D/easyagw.service.in" "$ST/easyagw.service"
+printf '# The kernel GTP module (EasyAGW, deploy/install.sh)\ngtp\n' >"$ST/modules.conf"
+cat >"$ST/logrotate" <<'X'
+/var/log/easyagw/*.log {
+	weekly
+	rotate 8
+	compress
+	delaycompress
+	missingok
+	notifempty
+	copytruncate
+}
+X
+
+# the live keys of an installed config survive a re-render (easyagw-api yaml-live keeps the daemon's own edits)
+if [ -e "$CFG" ] && [ -x "$API_BIN" ]; then
+	"$API_BIN" yaml-live merge "$ST/config.yaml" "$CFG" >"$ST/config.merged" || die "merging the live keys of $CFG failed (see above)"
+	mv "$ST/config.merged" "$ST/config.yaml"
+	# the daemon's live edits are no hand edit: when the installed file and the last written one differ in live keys only,
+	# the installed file becomes the base (put then compares what is left)
+	base=$PREFIX/.base$CFG
+	if [ -e "$base" ] && cmp -s <("$API_BIN" yaml-live strip "$CFG") <("$API_BIN" yaml-live strip "$base"); then
+		[ "$DRY" = 1 ] || cp -p "$CFG" "$base"
+	fi
+elif [ -e "$CFG" ]; then
+	echo "note: $CFG exists but $API_BIN does not, so its live keys cannot be carried over; the file is treated like any other" >&2
+fi
+
+FILES=(
+	"$CFG|config.yaml|0660|root:easyagw"
+	"/etc/systemd/system/$UNIT|easyagw.service|0644"
+	"/etc/modules-load.d/easyagw.conf|modules.conf|0644"
+	"/etc/logrotate.d/easyagw|logrotate|0644"
+)
+# a not-yet-existing user: put cannot chown to it in a dry run
+if [ "$DRY" = 1 ] && ! getent group easyagw >/dev/null; then FILES[0]="$CFG|config.yaml|0660"; fi
+
+if [ "$DRY" = 1 ]; then
+	if [ "$PRINT" = 1 ]; then print_files; exit 0; fi
+	say "dry run: $NODE_NAME, access $A, HA=$HA, initial role $INITIAL_ROLE"
+	report_files
+	exit 0
+fi
+
+# --- preflight: the kernel module, and the kernel
+kmajor=$(uname -r | cut -d. -f1)
+[ "$kmajor" -ge 5 ] || die "the kernel is $(uname -r): the gtp module needs 5.x or newer"
+apt_need modprobe:kmod ip:iproute2 curl:curl openssl:openssl
+if ! modinfo gtp >/dev/null 2>&1 && [ ! -d /sys/module/gtp ]; then
+	die "the kernel module gtp is not available for $(uname -r) (Ubuntu: linux-modules-extra-$(uname -r))"
+fi
+modprobe gtp || die "modprobe gtp failed"
+say "kernel $(uname -r): gtp module loaded"
+
+# --- the build: from this checkout at a pinned commit, or the binaries given
+install -d -m 0755 "$KIT_STATE" "$KIT_STATE/builds"
+if [ -n "$BINARY" ]; then
+	[ -f "$BINARY" ] || die "--binary: no such file $BINARY"
+	have=$(bin_commit "$BINARY")
+	[ -n "$have" ] || die "--binary: $BINARY says no commit (easyagw -version)"
+	[ -z "$COMMIT" ] || [[ $COMMIT == "$have"* || $have == "${COMMIT:0:${#have}}" ]] || die "--binary says commit $have, not the expected $COMMIT: refusing"
+	NEW=$KIT_STATE/builds/$have
+	rm -rf -- "$NEW.tmp"
+	install -d "$NEW.tmp"
+	install -m 0755 "$BINARY" "$NEW.tmp/easyagw"
+	[ -z "$APIBINARY" ] || install -m 0755 "$APIBINARY" "$NEW.tmp/easyagw-api"
+	VERSION=$("$BINARY" -version | sed -n '1s/^EasyAGW //p')
+	rm -rf -- "$NEW"
+	mv "$NEW.tmp" "$NEW"
+else
+	apt_need go:golang-go git:git make:make
+	if [ -n "$REF" ]; then
+		git_ rev-parse --verify --quiet "$REF^{commit}" >/dev/null || git_ fetch --quiet --tags origin "$REF" || true
+		FULL=$(resolve_pin "$REF" "$COMMIT")
+		VERSION=$REF
+	else
+		[ -z "$(git_ status --porcelain --untracked-files=no)" ] || die "the checkout has local changes: commit them, or pin a ref with --ref and --commit"
+		FULL=$(git_ rev-parse HEAD)
+		VERSION=$(git_ describe --tags --always 2>/dev/null || echo "${FULL:0:12}")
+	fi
+	NEW=$KIT_STATE/builds/${FULL:0:12}
+	if [ -x "$NEW/easyagw" ] && [ -x "$NEW/easyagw-api" ] && [ "$(bin_commit "$NEW/easyagw")" = "${FULL:0:12}" ]; then
+		echo "build ${FULL:0:12} present"
+	else
+		rm -rf -- "$NEW.tmp"
+		build_source "$FULL" "$VERSION" "$NEW.tmp"
+		rm -rf -- "$NEW"
+		mv "$NEW.tmp" "$NEW"
+	fi
+fi
+GOT=$(bin_commit "$NEW/easyagw")
+[ -n "$GOT" ] || die "the built daemon says no commit"
+[ -z "${FULL:-}" ] || [ "$GOT" = "${FULL:0:12}" ] || die "the built daemon says commit $GOT, not ${FULL:0:12}: refusing"
+# the new config must validate with the new daemon before anything is installed
+"$NEW/easyagw" -validate -c "$ST/config.yaml" >/dev/null || { "$NEW/easyagw" -validate -c "$ST/config.yaml" >&2 || true; die "the rendered config does not validate with $NEW/easyagw (see above)"; }
+
+# keep the build that runs now, for a rollback (once per different build)
+if [ -x "$BIN" ] && [ "$(bin_commit "$BIN")" != "$GOT" ]; then
+	rm -rf -- "$PREV"
+	install -d "$PREV"
+	cp -p "$BIN" "$PREV/easyagw"
+	[ ! -x "$API_BIN" ] || cp -p "$API_BIN" "$PREV/easyagw-api"
+	{ echo "version=$(sed -n 's/^version=//p' "$KIT_STATE/current.info" 2>/dev/null)"; echo "commit=$(bin_commit "$BIN")"; } >"$PREV/build.info"
+	say "kept the previous build ($(bin_commit "$BIN")) under $PREV for a rollback"
+fi
+NEWBIN=0
+if ! cmp -s "$NEW/easyagw" "$BIN"; then
+	install -m 0755 "$NEW/easyagw" "$BIN.new"
+	mv -f "$BIN.new" "$BIN"
+	NEWBIN=1
+	echo "wrote $BIN ($VERSION, $GOT)"
+fi
+{ echo "version=$VERSION"; echo "commit=$GOT"; echo "installed=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; } >"$KIT_STATE/current.info"
+APIARG=()
+[ ! -x "$NEW/easyagw-api" ] || APIARG=(--binary "$NEW/easyagw-api")
+
+# --- the user, the directories, the admin token
+getent group easyagw >/dev/null || groupadd --system easyagw
+id easyagw >/dev/null 2>&1 || useradd --system --gid easyagw --home-dir /var/lib/easyagw --shell /usr/sbin/nologin --comment "EasyAGW daemon" easyagw
+install -d -m 0770 -o root -g easyagw /etc/easyagw
+install -d -m 0700 -o root -g root "$(dirname "$SITE")"
+install -d -m 0750 -o easyagw -g easyagw /var/lib/easyagw /var/log/easyagw
+if [ ! -s /etc/easyagw/admin.token ]; then
+	umask 077
+	openssl rand -hex 32 >/etc/easyagw/admin.token
+	umask 022
+	echo "made the admin token /etc/easyagw/admin.token"
+fi
+chown root:easyagw /etc/easyagw/admin.token
+chmod 0640 /etc/easyagw/admin.token
+
+# --- the files
+put_all
+systemctl daemon-reload
+systemctl enable -q "$UNIT"
+if systemctl is-active -q "$UNIT"; then
+	if [ "$CHANGED" -gt 0 ] || [ "$NEWBIN" = 1 ]; then
+		say "restarting the daemon"
+		systemctl restart "$UNIT"
+	fi
+else
+	say "starting the daemon (role: $INITIAL_ROLE)"
+	systemctl start "$UNIT"
+fi
+
+# --- the management API (deploy/api.sh): the door EasyManager owns this host through. It is not touched when
+# EasyManager itself runs this script: an upgrade job installs it last, detached (it restarts itself).
+if [ "$NOAPI" = 0 ] && [ -z "${EASYCORE_MANAGED_BY:-}" ]; then
+	if [ -z "$MGMT_IP" ]; then
+		echo "note: MGMT_IP is not set in $SITE, so the management API is not installed; run deploy/api.sh install --listen IP when you want it" >&2
+	else
+		"$D/api.sh" --site "$SITE" install "${APIARG[@]}" || echo "note: the management API did not install; run deploy/api.sh install" >&2
+	fi
+fi
+
+TOKEN=$(head -n 1 /etc/easyagw/admin.token)
+for _ in $(seq 1 30); do
+	if curl -fsS -m 2 -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8085/api/v1/status" >/dev/null 2>&1; then
+		say "the daemon's admin API answers on 127.0.0.1:8085 ($VERSION, commit $GOT, role $INITIAL_ROLE; $CHANGED files written, $KEPT kept)"
+		[ "$HA" = 0 ] || echo "Pair node: the daemon runs as standby. The HA controller writes /run/easyagw/role and adds TWAG_IP on the active node."
+		exit 0
+	fi
+	sleep 2
+done
+echo "the daemon does not answer on 127.0.0.1:8085 yet: journalctl -u $UNIT -n 50" >&2
+exit 1

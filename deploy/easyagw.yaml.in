@@ -1,0 +1,109 @@
+# EasyAGW daemon configuration, rendered by deploy/install.sh from the site file (@NODE_NAME@).
+# SITE keys here are owned by the site file (change them there, or by the management API settings, and apply).
+# LIVE keys (logging.level, radius.secret, radius.clients, radius.allowed_source_subnets, radius.vlan_id, ssids,
+# access.dhcp.pcscf_option_120) belong to the daemon's own config API: a re-render keeps the values found in the
+# installed file, and writes these only the first time.
+twag:
+  name: @NODE_NAME@
+  realm: @REALM@
+  mcc: "@MCC@"
+  mnc: "@MNC@"
+
+logging:
+  level: info
+  file: /var/log/easyagw/easyagw.log
+
+access:
+  interface: @ACCESS_IFNAME@
+  gateway_ip: @ACCESS_GATEWAY_IP@
+  netmask: @ACCESS_NETMASK@
+  dns: [@DNS_LIST@]
+  dhcp:
+    enabled: true
+    recover_from_auth_cache: true
+    lease_time_seconds: @DHCP_LEASE_SEC@
+    renewal_time_seconds: @DHCP_RENEW@
+    rebinding_time_seconds: @DHCP_REBIND@
+    pcscf_option_120: false
+  arp_proxy: {enabled: true}
+  forwarding: {enabled: true}
+
+radius:
+  enabled: true
+  listen_addr: @TWAG_IP@:1812
+  secret: "@RADIUS_SECRET@"
+  vlan_id: @RADIUS_VLAN@
+  allowed_source_subnets: [@AP_LIST@]
+  auth_cache: {enabled: true, default_ttl_seconds: 3600, max_ttl_seconds: 86400}
+  access_accept: {session_timeout_seconds: 3600, termination_action: radius_request, idle_timeout_seconds: 0}
+  accounting:
+    enabled: true
+    listen_addr: @TWAG_IP@:1813
+    clear_session_on_stop: true
+    clear_auth_cache_on_stop: false
+    interim_update_liveness: true
+    accounting_off_action: mark_at_risk
+    start_without_session_action: recover_if_auth_valid
+    start_without_auth_action: disconnect
+  dynamic_authorization: {default_port: 3799, prefer_discovered_nas: true}
+
+ssids:
+  - {ssid: "*", apn: @DEFAULT_APN@, wifi_mode: internet_via_epdg}
+
+aaa:
+  sta:
+@STA_ORIGIN@    origin_realm: @REALM@
+    destination_realm: @REALM@
+    peer_addr: @AAA_IP@:@AAA_PORT@
+
+subscriber:
+  default_apn: @DEFAULT_APN@
+  default_realm: @WLAN_REALM@
+
+gtp:
+@GTP_LOCAL@  remote_pgw_gtpc_ip: @PGW_GTPC_IP@
+  remote_pgw_gtpu_ip: @PGW_GTPU_IP@
+  apn: @DEFAULT_APN@
+  restart_counter_file: /var/lib/easyagw/restart-counter
+  kernel_interface: gtp0
+  control_echo: {enabled: true, interval_seconds: 60, timeout_seconds: 5, max_failures: 3, startup_probe: true}
+  user_echo: {enabled: true, mode: kernel_netlink, interval_seconds: 60, timeout_seconds: 5, max_failures: 3, startup_probe: true, require_kernel_support: false}
+
+session_recovery:
+  enabled: true
+  reason_gtpu_error_indication: true
+  recovery_window_seconds: 60
+  stale_client_grace_seconds: 10
+  cleanup_on_duplicate_attach: true
+  allow_same_mac_reattach: true
+  reject_old_dhcp_ip: true
+  dhcp_stale_request_action: nak
+  accounting_start_recovery: {enabled: true, cooldown_seconds: 10, max_attempts_per_minute: 3}
+  radius_disconnect: {enabled: true, nas_port: 3799, secret: "@RADIUS_SECRET@", timeout_seconds: 3, retries: 2, request_type: disconnect, wait_for_accounting_stop: true, accounting_stop_timeout_seconds: 10, fallback_to_recovery_tombstone: true}
+
+session_lifecycle:
+  duplicate_attach_policy: reuse_existing
+  duplicate_attach_cleanup_timeout_seconds: 5
+  suppress_duplicate_create_session: true
+  per_subscriber_lock_timeout_seconds: 10
+  post_activation_validation: {enabled: true, fail_action: trigger_recovery, first_packet_timeout_seconds: 0}
+
+# The kit sets forwarding and rp_filter in /etc/sysctl.d/90-easyagw.conf: the daemon runs as an unprivileged user
+# with CAP_NET_ADMIN and cannot write /proc/sys.
+routing:
+  enable_ip_forwarding: false
+  disable_rp_filter: false
+  policy_routing: true
+  policy_table: @GTP_TABLE@
+  policy_priority: 10000
+
+admin:
+  enabled: true
+  listen_addr: 127.0.0.1:8085
+  token_file: /etc/easyagw/admin.token
+
+ha:
+  node_name: @NODE_NAME@
+@HA_NODE_LOOPBACK@  role_file: /run/easyagw/role
+  initial_role: @INITIAL_ROLE@
+  gratuitous_arp_count: 3
