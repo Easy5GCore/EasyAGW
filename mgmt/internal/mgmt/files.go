@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 )
 
 // FileInfo is one managed file.
@@ -390,11 +391,21 @@ func (s *Server) keptResolve(target string, in keptIn) (any, int, string, string
 			return nil, 405, "files.read_only", target + " is a network, unit or system file: adopting it from here would skip its confirm; re-run the deployment (settings apply) instead, or discard the new version"
 		}
 		mode := os.FileMode(0o644)
+		uid, gid := -1, -1
 		if st, e := os.Stat(real); e == nil {
 			mode = st.Mode().Perm()
+			if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+				uid, gid = int(sys.Uid), int(sys.Gid)
+			}
 		}
 		if err := writeFile(real, nb, mode); err != nil {
 			return nil, 500, "internal", err.Error()
+		}
+		// Preserve the file's owner and group (for example root:easyagw):
+		// writeFile creates it owned by this process (root), which would stop
+		// the daemon's own user from reading its config.
+		if uid >= 0 && gid >= 0 {
+			_ = os.Chown(real, uid, gid)
 		}
 		// What the kit wrote is now what is on the host: the base follows, so the file is in sync again.
 		if err := writeFile(s.baseOf(target), nb, 0o644); err != nil {
