@@ -31,15 +31,15 @@ const DefaultPort = "8443"
 // never logged or returned to a reader.
 type Config struct {
 	Addresses []string // the core nodes' management addresses (host or host:port)
-	CAPEM     string   // the core's CA certificate(s), PEM (empty: pin by Fingerprint, or the token alone)
-	// Fingerprint is the SHA-256 of the core's TLS certificate (hex, colons
-	// and case ignored), the pin EasyManager already holds. Set, the
-	// connection is trusted only when the leaf matches it (the core signs
-	// its own certificate). Empty with no CAPEM: the certificate is not
-	// checked (the token still authenticates the gateway; the model holds no
-	// secret).
-	Fingerprint string
-	Token       string // a read-only (ha.read) bearer token
+	CAPEM     string   // the core's CA certificate(s), PEM (empty: pin by Fingerprints, or the token alone)
+	// Fingerprints are the SHA-256s of the core nodes' TLS certificates (hex,
+	// colons and case ignored), the pins EasyManager already holds (each node
+	// signs its own, so both are listed). Set, the connection is trusted only
+	// when the leaf matches one of them. Empty with no CAPEM: the certificate
+	// is not checked (the token still authenticates the gateway; the model
+	// holds no secret).
+	Fingerprints []string
+	Token        string // a read-only (ha.read) bearer token
 }
 
 // Ready reports whether there is enough to try a read.
@@ -79,21 +79,36 @@ func client(cfg Config) (*http.Client, error) {
 			return nil, fmt.Errorf("the core CA is not valid PEM")
 		}
 		tc.RootCAs = pool
-	case cfg.Fingerprint != "":
-		want := normFingerprint(cfg.Fingerprint)
+	case len(nonEmpty(cfg.Fingerprints)) > 0:
+		want := map[string]bool{}
+		for _, fp := range cfg.Fingerprints {
+			if n := normFingerprint(fp); n != "" {
+				want[n] = true
+			}
+		}
 		tc.InsecureSkipVerify = true //nolint:gosec // not unverified: VerifyConnection pins the certificate by its SHA-256 below
 		tc.VerifyConnection = func(cs tls.ConnectionState) error {
 			for _, c := range cs.PeerCertificates {
-				if normFingerprint(fmt.Sprintf("%x", sha256.Sum256(c.Raw))) == want {
+				if want[normFingerprint(fmt.Sprintf("%x", sha256.Sum256(c.Raw)))] {
 					return nil
 				}
 			}
-			return fmt.Errorf("the core's certificate does not match the pinned fingerprint")
+			return fmt.Errorf("the core's certificate does not match a pinned fingerprint")
 		}
 	default:
 		tc.InsecureSkipVerify = true //nolint:gosec // no pin; the bearer token authenticates the gateway to the core, and the model holds no secret
 	}
 	return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: tc, Proxy: nil}}, nil
+}
+
+func nonEmpty(ss []string) []string {
+	out := ss[:0:0]
+	for _, s := range ss {
+		if strings.TrimSpace(s) != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // normFingerprint lowercases a SHA-256 fingerprint and drops its separators.

@@ -16,10 +16,10 @@ import (
 
 // clusterSource is the stored core source.
 type clusterSource struct {
-	Addresses   []string `json:"addresses"`
-	CAPEM       string   `json:"ca_pem,omitempty"`
-	Fingerprint string   `json:"fingerprint,omitempty"`
-	Token       string   `json:"token,omitempty"`
+	Addresses    []string `json:"addresses"`
+	CAPEM        string   `json:"ca_pem,omitempty"`
+	Fingerprints []string `json:"fingerprints,omitempty"`
+	Token        string   `json:"token,omitempty"`
 }
 
 func (s *Server) readClusterSource() clusterSource {
@@ -31,7 +31,7 @@ func (s *Server) readClusterSource() clusterSource {
 }
 
 func (cs clusterSource) config() coresource.Config {
-	return coresource.Config{Addresses: cs.Addresses, CAPEM: cs.CAPEM, Fingerprint: cs.Fingerprint, Token: cs.Token}
+	return coresource.Config{Addresses: cs.Addresses, CAPEM: cs.CAPEM, Fingerprints: cs.Fingerprints, Token: cs.Token}
 }
 
 // clusterSourceView is GET /api/v1/cluster/source: the source without its
@@ -47,7 +47,7 @@ func (s *Server) clusterSourceInfo() map[string]any {
 	return map[string]any{
 		"addresses":       cs.Addresses,
 		"ca_set":          cs.CAPEM != "",
-		"fingerprint_set": cs.Fingerprint != "",
+		"fingerprint_set": len(cs.Fingerprints) > 0,
 		"token_set":       cs.Token != "",
 	}
 }
