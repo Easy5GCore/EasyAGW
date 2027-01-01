@@ -6,7 +6,7 @@ import {
   Menu as MenuIcon, Moon, ScrollText, Server, Settings2, ShieldCheck, SlidersHorizontal, Sun, Wifi, X,
 } from 'lucide-react'
 import { api } from '@/lib/api'
-import { useLogout, useMe } from '@/lib/auth'
+import { useLogout } from '@/lib/auth'
 import { useTheme } from '@/lib/theme'
 import { embed, withBase } from '@/lib/env'
 import { useEmbedBridge } from '@/lib/embed'
@@ -14,6 +14,7 @@ import { useNow, useStatus } from '@/lib/hooks'
 import { cn } from '@/lib/utils'
 import { Badge, Button, Callout, ErrorBox } from '@/components/ui'
 import { roleTone, title } from '@/components/common'
+import { ManagedBanner, ReadOnlyGate } from '@/components/owner/Managed'
 import navShared from '@/lib/nav.shared.json' with { type: 'json' }
 
 const icons: Record<string, ReactNode> = {
@@ -110,7 +111,6 @@ function PendingBanner({ deadline }: { deadline: string }) {
 }
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const { data: me } = useMe()
   const logout = useLogout()
   const path = useRouterState({ select: (s) => s.location.pathname })
   const [collapsed, toggle] = useCollapsed()
@@ -124,15 +124,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const banners = (
     <>
       {st?.pending && <PendingBanner deadline={st.pending.deadline} />}
-      {me?.manager_name && !embed && (
-        <div className="border-b border-line px-4 py-2 text-[13px] text-fg-muted">
-          Managed By: <span className="font-medium text-fg">{me.manager_name}</span>
-          {me.manager_url && /^https?:\/\//.test(me.manager_url) && (
-            <a className="ml-2 text-accent hover:underline" href={me.manager_url} target="_blank" rel="noreferrer">Open EasyManager</a>
-          )}
-          <span className="ml-2">Changes made here can be overwritten by EasyManager.</span>
-        </div>
-      )}
+      <ManagedBanner />
     </>
   )
 
@@ -141,7 +133,9 @@ export function AppShell({ children }: { children: ReactNode }) {
     return (
       <main id="main" className="flex h-full min-h-0 flex-col">
         {banners}
-        <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <ReadOnlyGate>{children}</ReadOnlyGate>
+        </div>
       </main>
     )
   }
@@ -214,7 +208,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           <ThemeToggle />
         </header>
         {banners}
-        <main id="main" className="min-h-0 flex-1 overflow-y-auto">{children}</main>
+        <main id="main" className="min-h-0 flex-1 overflow-y-auto">
+          <ReadOnlyGate>{children}</ReadOnlyGate>
+        </main>
       </div>
     </div>
   )
