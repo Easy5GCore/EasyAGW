@@ -325,7 +325,7 @@ else
 		rm -rf -- "$NEW"
 		mv "$NEW.tmp" "$NEW"
 	else
-		apt_need go:golang-go git:git make:make
+		apt_need go:golang-go git:git make:make node:nodejs npm:npm
 		if [ -n "$REF" ]; then
 			git_ rev-parse --verify --quiet "$REF^{commit}" >/dev/null || git_ fetch --quiet --tags origin "$REF" || true
 			FULL=$(resolve_pin "$REF" "$COMMIT")

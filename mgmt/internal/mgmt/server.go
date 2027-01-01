@@ -170,6 +170,8 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /api/v1/ha/pairing/peer/bundle", s.haPeerBundle)
 	m.HandleFunc("POST /api/v1/ha/pairing/peer/retry", s.haPeerRetry)
 	m.HandleFunc("GET /api/v1/ha/pairing/progress", s.haJoinProgress)
+	// the web UI (static.go): everything that is not the API
+	m.Handle("GET /", s.staticHandler())
 	return s.recoverer(m)
 }
 

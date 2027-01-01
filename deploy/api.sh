@@ -77,7 +77,7 @@ cmd_install() {
 	apt_need openssl:openssl prometheus-node-exporter:prometheus-node-exporter
 	install -d -m 0755 "$KIT_STATE"
 	if [ -z "$BINARY" ]; then
-		apt_need go:golang-go git:git make:make
+		apt_need go:golang-go git:git make:make node:nodejs npm:npm
 		out=$KIT_STATE/builds/api-$rev
 		if [ ! -x "$out/easyagw-api" ]; then
 			rm -rf -- "$out.tmp"

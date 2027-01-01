@@ -1,0 +1,37 @@
+{
+  "_comment": "The sidebar is built from this file (web/src/components/layout/AppShell.tsx).",
+  "sections": [
+    { "id": "home", "items": [{ "path": "/", "label": "Overview", "icon": "Gauge", "scope": "node", "exact": true }] },
+    {
+      "id": "gateway",
+      "title": "Gateway",
+      "items": [
+        { "path": "/sessions", "label": "Sessions And APs", "icon": "Wifi", "scope": "node" },
+        { "path": "/config", "label": "Gateway Config", "icon": "SlidersHorizontal", "scope": "node" },
+        { "path": "/settings", "label": "Site Settings", "icon": "Settings2", "scope": "node" }
+      ]
+    },
+    {
+      "id": "monitoring",
+      "title": "Monitoring",
+      "items": [
+        { "path": "/metrics", "label": "Metrics", "icon": "LineChart", "scope": "node" },
+        { "path": "/logs", "label": "Logs", "icon": "ScrollText", "scope": "node" },
+        { "path": "/jobs", "label": "Jobs", "icon": "ListChecks", "scope": "node" }
+      ]
+    },
+    {
+      "id": "system",
+      "title": "System",
+      "items": [
+        { "path": "/ha", "label": "High Availability", "icon": "Link2", "scope": "pair" },
+        { "path": "/services", "label": "Services", "icon": "Server", "scope": "node" },
+        { "path": "/files", "label": "Files", "icon": "FileCog", "scope": "node" },
+        { "path": "/backups", "label": "Backups", "icon": "Archive", "scope": "node" },
+        { "path": "/upgrade", "label": "Upgrade", "icon": "ArrowUpCircle", "scope": "node" },
+        { "path": "/certificates", "label": "Certificates", "icon": "ShieldCheck", "scope": "node" },
+        { "path": "/owner", "label": "Ownership", "icon": "KeyRound", "scope": "node" }
+      ]
+    }
+  ]
+}

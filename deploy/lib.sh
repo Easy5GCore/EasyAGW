@@ -330,6 +330,12 @@ build_source() {
 		export HOME=${HOME:-/root} GOTOOLCHAIN=auto GOFLAGS=-buildvcs=false CGO_ENABLED=0
 		make build VERSION="$version" COMMIT="$short" BIN_DIR="$out" >&2
 		cd mgmt
+		# The web UI (web/dist) is embedded in easyagw-api by go:embed; build it first so the binary carries it.
+		# The npm download cache is kept beside the builds so a re-build does not fetch the packages again.
+		if [ -f web/package.json ]; then
+			say "building the web UI (mgmt/web)"
+			( cd web && npm ci --no-audit --no-fund --no-progress --cache "$(dirname "$out")/npm-cache" && npm run build ) >&2
+		fi
 		go build -trimpath -ldflags "-s -w -X $MGMT_MODULE/internal/mgmt.Version=$version+$short" -o "$out/easyagw-api" ./cmd/easyagw-api >&2
 	) || { rm -rf -- "$src"; die "the build failed (see above)"; }
 	rm -rf -- "$src"

@@ -1,3 +1,9 @@
 /bin/
 *.test
 *.out
+
+# web UI build output (dist/.keep keeps go:embed buildable without it)
+/mgmt/web/node_modules/
+/mgmt/web/dist/*
+!/mgmt/web/dist/.keep
+/mgmt/web/*.tsbuildinfo
