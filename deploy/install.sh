@@ -462,5 +462,9 @@ for _ in $(seq 1 30); do
 	fi
 	sleep 2
 done
-echo "the daemon does not answer on 127.0.0.1:8085 yet: journalctl -u $UNIT -n 50" >&2
-exit 1
+echo "the new binaries are installed, but the gateway daemon does not answer on 127.0.0.1:8085 (role $INITIAL_ROLE): journalctl -u $UNIT -n 50" >&2
+# Exit 3, not 1: the build and the install finished (the binaries are in place), only the data-plane daemon did not come
+# up. A caller that upgrades the management API separately (the node upgrade) must still replace it, so the node stays
+# manageable and can be fixed or paired (a common cause here is a single node whose config binds the pair's floating
+# address, which only the active node holds: pairing makes this node a standby, whose daemon is stopped).
+exit 3

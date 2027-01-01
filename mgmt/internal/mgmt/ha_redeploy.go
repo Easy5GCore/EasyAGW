@@ -86,7 +86,8 @@ func (s *Server) runHARedeploy(ctx context.Context, req hactl.RedeployRequest) {
 		args = append(args, "--ha")
 	}
 	j, err := s.jobs.Submit("ha.redeploy", "Converge to the pair configuration", func(ctx context.Context, jc *JobCtx) error {
-		return s.unitRun(ctx, jc, "install.sh --ha --config-only: the pair configuration in force", "easyagw-ha-redeploy", args...)
+		_, err := s.unitRun(ctx, jc, "install.sh --ha --config-only: the pair configuration in force", "easyagw-ha-redeploy", args...)
+		return err
 	})
 	if err != nil {
 		s.finishRedeploy(req.ID, hactl.RedeployStatus{State: hactl.RedeployFailed, Error: "the converge did not start: " + err.Error()})

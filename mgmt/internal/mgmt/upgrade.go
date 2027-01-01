@@ -8,6 +8,7 @@ package mgmt
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
@@ -72,9 +73,27 @@ func (s *Server) git(ctx context.Context, args ...string) (string, error) {
 }
 
 // unitRun runs a command as a transient systemd unit and waits for it, its output into the job's log.
-func (s *Server) unitRun(ctx context.Context, jc *JobCtx, title, unit string, argv ...string) error {
+// unitRun runs a deploy script in its own transient systemd unit (so it survives this API restarting itself) and
+// returns its exit code. systemd-run --wait --pipe propagates the script's exit status, so callers can tell a clean
+// run (0) from a build/install failure (1) from "binaries installed, daemon did not come up" (3, see install.sh).
+func (s *Server) unitRun(ctx context.Context, jc *JobCtx, title, unit string, argv ...string) (int, error) {
 	args := append([]string{"--wait", "--collect", "--pipe", "--quiet", "--unit=" + unit, "-E", "EASYCORE_MANAGED_BY=easymanager", "--"}, argv...)
-	return s.step(ctx, jc, title, Cmd{Name: "systemd-run", Args: args})
+	jc.Logf("== %s", title)
+	r, err := s.run.Run(ctx, Cmd{Name: "systemd-run", Args: args, Out: jc})
+	if err != nil {
+		return r.ExitCode, fmt.Errorf("%s failed (exit %d): %s", title, r.ExitCode, tail(r.Output, 6))
+	}
+	return 0, nil
+}
+
+// replaceAPI schedules the management API's own replacement, detached, because installing it restarts this process.
+func (s *Server) replaceAPI(ctx context.Context, jc *JobCtx, sum string) {
+	if _, err := s.run.Run(ctx, Cmd{Name: "systemd-run", Args: []string{"--on-active=3", "--unit=easyagw-api-upgrade", "-E", "EASYCORE_MANAGED_BY=easymanager",
+		s.cfg.deploy("api.sh"), "--site", s.cfg.Site, "install", "--binary", s.cfg.KitState + "/builds/" + sum[:12] + "/easyagw-api"}, Managed: true}); err != nil {
+		jc.Logf("the API could not schedule its own replacement: run deploy/api.sh install")
+	} else {
+		jc.Logf("== the management API is replaced in 3 s (detached)")
+	}
 }
 
 func (s *Server) doUpgrade(ctx context.Context, jc *JobCtx, in upgradeIn) error {
@@ -118,18 +137,23 @@ func (s *Server) doUpgrade(ctx context.Context, jc *JobCtx, in upgradeIn) error 
 	if site["NODE_ID"] != "" {
 		args = append(args, "--ha")
 	}
-	if err := s.unitRun(ctx, jc, "install.sh: build, keep the previous build, install, restart", "easyagw-upgrade", args...); err != nil {
+	code, err := s.unitRun(ctx, jc, "install.sh: build, keep the previous build, install, restart", "easyagw-upgrade", args...)
+	if err != nil {
 		jc.Logf("the checkout stays at the new commit; to go back POST /api/v1/upgrade/rollback (or upgrade to %s)", prev)
-		return err
+		if code != 3 {
+			return err
+		}
+		// Exit 3: the binaries built and installed, only the data-plane daemon did not come up. The management API is
+		// how EasyManager owns, recovers and pairs this node, so it must not be stranded on the old binary: replace it
+		// anyway, then report the daemon failure so the job is honest (the operator fixes the daemon, or pairs the node
+		// — a standby's daemon is expected to be stopped and only runs on takeover).
+		jc.SetResult("installed", buildInfo(s.cfg.root(s.cfg.KitState)+"/current.info"))
+		jc.SetResult("daemon_unhealthy", true)
+		s.replaceAPI(ctx, jc, sum)
+		return fmt.Errorf("the new build is installed and the management API is being replaced, but the gateway daemon did not start: %w", err)
 	}
 	jc.SetResult("installed", buildInfo(s.cfg.root(s.cfg.KitState)+"/current.info"))
-	// the API itself: reinstalled last and detached, because installing restarts this process
-	if _, err := s.run.Run(ctx, Cmd{Name: "systemd-run", Args: []string{"--on-active=3", "--unit=easyagw-api-upgrade", "-E", "EASYCORE_MANAGED_BY=easymanager",
-		s.cfg.deploy("api.sh"), "--site", s.cfg.Site, "install", "--binary", s.cfg.KitState + "/builds/" + sum[:12] + "/easyagw-api"}, Managed: true}); err != nil {
-		jc.Logf("the API could not schedule its own replacement: run deploy/api.sh install")
-	} else {
-		jc.Logf("== the management API is replaced in 3 s (detached)")
-	}
+	s.replaceAPI(ctx, jc, sum)
 	return nil
 }
 
@@ -140,7 +164,7 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request, _ *Owner) {
 		return
 	}
 	j, err := s.jobs.Submit("upgrade.rollback", "Put the previous build back", func(ctx context.Context, jc *JobCtx) error {
-		if err := s.unitRun(ctx, jc, "install.sh --rollback", "easyagw-rollback", s.cfg.deploy("install.sh"), "--rollback"); err != nil {
+		if _, err := s.unitRun(ctx, jc, "install.sh --rollback", "easyagw-rollback", s.cfg.deploy("install.sh"), "--rollback"); err != nil {
 			return err
 		}
 		jc.SetResult("installed", buildInfo(s.cfg.root(s.cfg.KitState)+"/current.info"))
