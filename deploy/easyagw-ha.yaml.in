@@ -1,0 +1,21 @@
+# EasyAGW HA controller configuration, rendered by deploy/install.sh from the site file; the same on both nodes of the
+# pair. Installed as /etc/easyagw/ha/agw.yaml (mgmt/internal/hanet/config.go reads it and refuses unknown keys).
+floating:
+  link: twag0
+  network_file: 10-twag0.network
+  addresses: [@TWAG_IP@/32]
+ospf_interface: twag0
+frr_conf: /etc/frr/frr.conf
+units:
+  - name: easyagw.service
+    listen: ["udp @TWAG_IP@:1812", "udp @TWAG_IP@:1813"]
+slice: easyagwha.slice
+role_file: /run/easyagw/role
+health_url: http://127.0.0.1:8085/api/v1/health
+# no "checks": every check the daemon reports counts
+@HA_ACCESS_BLOCK@cleanup:
+  links: [@HA_CLEANUP_LINKS@]
+  link_prefixes: [@HA_CLEANUP_PREFIXES@]
+sync:
+  # only files that are the same on both nodes: config.yaml carries the node's own name and loopback
+  trees: [/etc/easyagw/radsec]

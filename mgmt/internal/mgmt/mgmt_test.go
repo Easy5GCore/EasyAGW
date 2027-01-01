@@ -130,8 +130,9 @@ func TestHARole(t *testing.T) {
 	if c != 200 || jsonField(t, b, "via") != "daemon" || e.dm.role != "standby" {
 		t.Fatalf("set: %d %s", c, b)
 	}
+	// without a node identity the controller has no pair to report
 	c, b = e.do(t, "GET", "/api/v1/ha", tok, nil)
-	if c != 200 || jsonField(t, b, "role") != "standby" {
+	if c != 200 || strings.TrimSpace(string(b)) != `{"paired":false}` {
 		t.Fatalf("get: %d %s", c, b)
 	}
 }

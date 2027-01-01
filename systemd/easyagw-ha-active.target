@@ -1,0 +1,8 @@
+# The gateway daemon of the active node. The HA controller creates the marker
+# when this node becomes active and removes it when it stops being so; the
+# marker lives under /run, so a booted node is never active until the controller
+# says so.
+[Unit]
+Description=EasyAGW HA: the gateway daemon of the active node
+Documentation=https://github.com/Easy5GCore/EasyAGW
+ConditionPathExists=/run/easyagw/ha/active

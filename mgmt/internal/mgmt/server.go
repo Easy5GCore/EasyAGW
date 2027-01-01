@@ -35,6 +35,8 @@ type Server struct {
 	httpc *http.Client
 	// cfgMu serialises the daemon's config reads and writes through this API.
 	cfgMu sync.Mutex
+	// pair is the state of the HA pairing (hapairing.go).
+	pair *haPairing
 }
 
 // New makes a server. run nil runs commands on the host.
@@ -48,6 +50,7 @@ func New(cfg Config, run Runner, log *slog.Logger) *Server {
 	}
 	a := NewAudit(cfg.AuditLog, cfg.Now)
 	s := &Server{cfg: cfg, run: run, audit: a, log: log, rl: map[string]bucket{}, httpc: &http.Client{Timeout: 30 * time.Second}}
+	s.pair = newHAPairing(s)
 	s.jobs = NewJobs(cfg.Now, a, filepath.Join(cfg.State, "jobs"))
 	return s
 }
@@ -146,9 +149,27 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("PUT /api/v1/twag/passpoint", own(s.twagPasspointPut))
 
 	// HA hooks (what the pair controller and EasyManager need from this node)
-	m.HandleFunc("GET /api/v1/ha", own(s.haGet))
+	m.HandleFunc("GET /api/v1/ha", own(s.haStatus))
+	m.HandleFunc("GET /api/v1/ha/status", own(s.haStatus))
+	m.HandleFunc("POST /api/v1/ha/switchover", own(s.haSwitchover))
 	m.HandleFunc("GET /api/v1/ha/health", own(s.haHealth))
 	m.HandleFunc("POST /api/v1/ha/role", own(s.haSetRole))
+
+	// the join-code pairing (hapairing.go): the operator's side, with the owner token
+	m.HandleFunc("GET /api/v1/ha/pairing", own(s.haPairingGet))
+	m.HandleFunc("POST /api/v1/ha/pairing/offer", own(s.haOfferCreate))
+	m.HandleFunc("DELETE /api/v1/ha/pairing/offer", own(s.haOfferCancel))
+	m.HandleFunc("POST /api/v1/ha/pairing/session", own(s.haSessionStart))
+	m.HandleFunc("POST /api/v1/ha/pairing/session/confirm", own(s.haSessionConfirm))
+	m.HandleFunc("POST /api/v1/ha/pairing/session/retry", own(s.haSessionRetry))
+	m.HandleFunc("DELETE /api/v1/ha/pairing/session", own(s.haSessionCancel))
+	m.HandleFunc("GET /api/v1/ha/pairing/peer-certificate", own(s.haPeerCert))
+	// node to node, no owner token: each message proves the one-use join code (internal/hajoin). The progress holds
+	// no secret, and the other node reads it without a token while it follows the join.
+	m.HandleFunc("POST /api/v1/ha/pairing/peer/hello", s.haPeerHello)
+	m.HandleFunc("POST /api/v1/ha/pairing/peer/bundle", s.haPeerBundle)
+	m.HandleFunc("POST /api/v1/ha/pairing/peer/retry", s.haPeerRetry)
+	m.HandleFunc("GET /api/v1/ha/pairing/progress", s.haJoinProgress)
 	return s.recoverer(m)
 }
 
@@ -180,6 +201,8 @@ func (s *Server) Serve(ctx context.Context) error {
 	s.resumePending()
 	s.takePreseed()
 	go s.serveLocal(ctx)
+	go s.watchHARedeploy(ctx) // service a pairing session's converge request
+
 	ln, err := oscfg.ListenFreebind(ctx, s.cfg.Listen)
 	if err != nil {
 		return err

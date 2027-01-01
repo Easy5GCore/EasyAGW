@@ -54,9 +54,21 @@ pin as the EasyCore-ePDG kit's API, so EasyManager drives both the same way.
 | `POST /twag/live/plan`, `PUT /twag/live` | validate and plan a typed change; apply it with the plan's `plan_id` | owner |
 | `GET /twag/passpoint`, `PUT /twag/passpoint` | the Passpoint profile generator's data (below) | owner |
 | `GET /twag/config`, `POST /twag/config/validate`, `POST /twag/config/review`, `PUT /twag/config` | the daemon's whole config file (raw YAML, secrets masked unless `redact=0`); a change needs the `plan_id` of its review | owner |
-| `GET /ha`, `GET /ha/health`, `POST /ha/role` | HA state, health for the pair controller, role | owner |
+| `GET /ha`, `GET /ha/status` | the pair controller's view: `{"paired": false}`, else `{paired, stale, role, status {role, eligible, not_eligible, peer {role, management, eligible}}, peer {name, management, loopback}}`; `error` and `stale` when the controller does not answer | owner |
+| `GET /ha/health`, `POST /ha/role` | health for the pair controller; set the daemon's role | owner |
+| `POST /ha/switchover` | `{"target": "a"\|"b"}` (optional) hands the active role over; a target that is active already changes nothing; `409` with the controller's reason when refused | owner |
+| `GET /ha/pairing` | `{"session"?: {phase, stage, peer_address, checks[{name, ok, warning, detail}], error}}` | owner |
+| `POST /ha/pairing/offer` | on the node that joins: make a one-time join code `{id, state, code, fingerprint, expires}` | owner |
+| `DELETE /ha/pairing/offer` | cancel the join code | owner |
+| `POST /ha/pairing/session` | on node a: `{mode: "pair"\|"replace", peer_address, fingerprint, code, upstream_rid, own {id, hostname, management, transit, loopback, link}, peer {...}}`; greets node b, runs the pre-checks and the dry run, changes nothing; answers the session (`phase: "checked"`) | owner |
+| `POST /ha/pairing/session/confirm` | run the pairing: adopt, bundle, send, follow node b's join; answers the session | owner |
+| `POST /ha/pairing/session/retry` | resume a failed session at the stage it failed in | owner |
+| `DELETE /ha/pairing/session` | forget the session (`409` while it runs) | owner |
+| `GET /ha/pairing/peer-certificate` | `?address=IP`: the fingerprint and subject of the other node's certificate (TLS handshake only) | owner |
+| `POST /ha/pairing/peer/hello`, `POST /ha/pairing/peer/bundle`, `POST /ha/pairing/peer/retry` | node to node: node a proves the join code, sends the sealed bundle, asks for the join to run again | join code |
+| `GET /ha/pairing/progress` | the join on this node `{kind, state, error, steps[{name, state}]}`; node a reads it without a token; no secrets | open |
 
-The pair routes (`/ha/init`, `/ha/switchover`, `/ha/maintenance`, ...) belong to the HA kit and are documented with it.
+The join code is valid 15 minutes, is used once and is burnt after 5 wrong proofs. Other pair operations (`/ha/maintenance`, `/ha/dissolve`, ...) are not in this API yet.
 
 ## Owner claim (everything by API, no SSH)
 

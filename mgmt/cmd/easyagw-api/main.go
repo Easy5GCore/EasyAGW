@@ -41,6 +41,12 @@ func main() {
 		yamlLive(os.Args[2:])
 		return
 	}
+	if cmd == "ha" {
+		if err := haRun(os.Args[2:]); err != nil {
+			fatal(err.Error())
+		}
+		return
+	}
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	var cfg mgmt.Config
 	env := installedEnv(envFile)

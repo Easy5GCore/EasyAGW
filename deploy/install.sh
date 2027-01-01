@@ -7,7 +7,10 @@
 #
 #   --site FILE   the host's settings (default /etc/easyagw-kit/site.env; start from deploy/site.env.example)
 #   --ha          this host is a node of a gateway HA pair (also implied by NODE_ID in the site file): everything is
-#                 installed, enabled, and started as standby; the HA controller makes one node active
+#                 installed and enabled, including the HA units and agw.yaml. Only once the node is paired
+#                 (/etc/easyagw/node.yaml, written by the pairing): the daemon is tied to the controller (drop-in,
+#                 easyagw-ha-active.target), TWAG_IP leaves the persistent networkd file, and the daemon runs only on the
+#                 active node
 #   --ref REF     build this tag, branch or commit of the checkout (fetched from origin when unknown). Needs --commit
 #   --label TEXT  the version text to record for the build (default: the ref); an upgrade passes the tag it was asked for
 #   --commit SHA  the full 40-character commit REF must name. The install is refused when it names another one: a tag
@@ -15,7 +18,8 @@
 #   --binary F    install this daemon binary instead of building one (a release bundle: no toolchain, no internet).
 #                 --api-binary F does the same for the management API. With --commit the binary must say that commit
 #   --config-only render and install the config, unit and module files from the site file; build and replace no binary
-#                 (what the management API runs to apply site settings)
+#                 (what the management API runs to apply site settings). With --ha on a paired node it is the complete pair
+#                 converge (see --ha)
 #   --rollback    put the previous build back (kept by the last upgrade) and restart the daemon
 #   --dry-run     render the files into a temporary directory and show how they differ from the installed ones; build,
 #                 write and start nothing
@@ -141,7 +145,7 @@ render() { # render <template> <out>
 	local k v
 	for k in NODE_NAME REALM WLAN_REALM MCC MNC ACCESS_GATEWAY_IP ACCESS_NETMASK DHCP_LEASE_SEC TWAG_IP DEFAULT_APN AAA_IP AAA_PORT \
 		PGW_GTPC_IP GTP_TABLE DNS_LIST AP_LIST STA_ORIGIN GTP_LOCAL HA_NODE_LOOPBACK INITIAL_ROLE ACCESS_MODE ACCESS_ON DHCP_MTU \
-		AUTH_ONLY_BLOCK TUNNEL_BLOCK MODPROBE_TUNNEL RADSEC_ENABLED_B RADSEC_LISTEN RADSEC_CERT RADSEC_KEY RADSEC_CLIENT_CA RADSEC_REQUIRE_B; do
+		AUTH_ONLY_BLOCK TUNNEL_BLOCK MODPROBE_TUNNEL HA_ACCESS_BLOCK HA_CLEANUP_LINKS HA_CLEANUP_PREFIXES RADSEC_ENABLED_B RADSEC_LISTEN RADSEC_CERT RADSEC_KEY RADSEC_CLIENT_CA RADSEC_REQUIRE_B; do
 		v=${!k}
 		t=${t//@$k@/$v}
 	done
@@ -155,6 +159,73 @@ render() { # render <template> <out>
 	mkdir -p "$(dirname "$2")"
 	printf '%s' "$t" >"$2"
 }
+# --- the HA pair (deploy/easyagw-ha.yaml.in, ../systemd): only used with HA=1
+HA_ACCESS_BLOCK='' HA_CLEANUP_LINKS=gtp0 HA_CLEANUP_PREFIXES=''
+[ "$ACCESS_SIDE" != yes ] || HA_ACCESS_BLOCK="access:"$'\n'"  interface: $A"$'\n'"  gateway: $ACCESS_GATEWAY_IP"$'\n'
+if [ "$TUNNEL_ON" = yes ]; then
+	HA_CLEANUP_PREFIXES=gre-
+	[ "$TUNNEL_MANAGE_BRIDGE" != yes ] || HA_CLEANUP_LINKS="gtp0, $A"
+fi
+UNITD=/etc/systemd/system
+HA_TARGET=easyagw-ha-active.target
+HA_CONTROLLER=easyagw-ha.service
+# this name, not ha.conf: leaving or dissolving a pair removes the drop-ins by it (hanet.DropInName)
+HA_DROPIN=$UNITD/$UNIT.d/20-easyagw-ha.conf
+HA_CFG=/etc/easyagw/ha/agw.yaml
+HA_MARKER=/run/easyagw/ha/active
+# written by the pairing engine: until it is there this node is not paired, and nothing below may take the daemon or
+# TWAG_IP away from it (no controller would bring them back)
+PAIRED=0
+[ "$HA" = 0 ] || [ ! -e "${EASYAGW_NODE_YAML:-/etc/easyagw/node.yaml}" ] || PAIRED=1
+NETD=/etc/systemd/network
+
+# ha_files: render the pair's files and add them to FILES
+ha_files() {
+	render "$D/easyagw-ha.yaml.in" "$ST/agw.yaml"
+	cp "$ROOT/systemd/$HA_CONTROLLER" "$ROOT/systemd/easyagwha.slice" "$ROOT/systemd/$HA_TARGET" "$ST/"
+	local own='|root:easyagw'
+	if [ "$DRY" = 1 ] && ! getent group easyagw >/dev/null; then own=''; fi
+	FILES+=(
+		"$HA_CFG|agw.yaml|0640$own"
+		"$UNITD/$HA_CONTROLLER|$HA_CONTROLLER|0644"
+		"$UNITD/easyagwha.slice|easyagwha.slice|0644"
+	)
+	if [ "$PAIRED" = 1 ]; then
+		cp "$ROOT/systemd/$UNIT.d/ha.conf" "$ST/"
+		FILES+=("$HA_DROPIN|ha.conf|0644")
+	fi
+	# the pairing engine writes the target unit itself: one that is there is left alone
+	[ -e "$UNITD/$HA_TARGET" ] || FILES+=("$UNITD/$HA_TARGET|$HA_TARGET|0644")
+}
+
+# ha_floating [--check]: take TWAG_IP out of the persistent dummy files; on the active node the HA controller adds it
+# from /run. Only that line is removed, so hand edits stay. --check only says what would be done.
+ha_floating() {
+	local f base new hit=0 re="^Address=${TWAG_IP//./\\.}(/32)?[[:space:]]*$"
+	for f in "$NETD"/*.network; do
+		if [ ! -f "$f" ] || ! grep -Eq "$re" "$f"; then continue; fi
+		if [ "${1:-}" = --check ]; then echo "would remove TWAG_IP $TWAG_IP from $f"; continue; fi
+		base=$PREFIX/.base$f
+		new=$ST/floating.network
+		grep -Ev "$re" "$f" >"$new" || true
+		# a file that was as the kit wrote it stays the kit's (network.sh may rewrite it)
+		if [ -e "$base" ] && cmp -s "$f" "$base"; then install -m 0644 "$new" "$base"; fi
+		cat "$new" >"$f"
+		echo "removed TWAG_IP $TWAG_IP from $f (the HA controller adds it on the active node)"
+		hit=1
+	done
+	[ "$hit" = 0 ] || ! systemctl is-active -q systemd-networkd || networkctl reload
+}
+
+# ha_units: after the files and a daemon-reload. The controller is enabled, never started here (the pairing does that;
+# its own unit condition keeps it off an unpaired node).
+ha_units() {
+	systemctl enable -q "$HA_CONTROLLER"
+	[ "$PAIRED" = 1 ] || return 0
+	systemctl add-wants -q "$HA_TARGET" "$UNIT"
+	if changed "$HA_CFG" || changed "$UNITD/$HA_CONTROLLER"; then systemctl try-restart "$HA_CONTROLLER"; fi
+}
+
 ST=$(mktemp -d)
 trap 'rm -rf -- "$ST"' EXIT
 render "$D/easyagw.yaml.in" "$ST/config.yaml"
@@ -194,11 +265,13 @@ FILES=(
 )
 # a not-yet-existing user: put cannot chown to it in a dry run
 if [ "$DRY" = 1 ] && ! getent group easyagw >/dev/null; then FILES[0]="$CFG|config.yaml|0660"; fi
+[ "$HA" = 0 ] || ha_files
 
 if [ "$DRY" = 1 ]; then
 	if [ "$PRINT" = 1 ]; then print_files; exit 0; fi
 	say "dry run: $NODE_NAME, access $A (mode $ACCESS_MODE, tunnel $TUNNEL_ON), HA=$HA, initial role $INITIAL_ROLE"
 	report_files
+	[ "$PAIRED" = 0 ] || ha_floating --check
 	exit 0
 fi
 
@@ -335,15 +408,31 @@ if [ "$NOAPI" = 0 ] && [ -z "${EASYCORE_MANAGED_BY:-}" ]; then
 fi
 
 # --- the files
+[ "$HA" = 0 ] || install -d -m 0750 -o root -g easyagw "$(dirname "$HA_CFG")"
 put_all
+[ "$PAIRED" = 0 ] || ha_floating
 systemctl daemon-reload
 systemctl enable -q "$UNIT"
+[ "$HA" = 0 ] || ha_units
+# On a paired node the daemon runs only while the controller's marker is there (the drop-in's condition): elsewhere a
+# start does nothing, and the controller stops a daemon that should not run.
+STANDBY=0
+[ "$PAIRED" = 0 ] || [ -e "$HA_MARKER" ] || STANDBY=1
 if systemctl is-active -q "$UNIT"; then
-	if [ "$CHANGED" -gt 0 ] || [ "$NEWBIN" = 1 ]; then
+	RESTART=0
+	if [ "$HA" = 0 ]; then
+		[ "$CHANGED" = 0 ] || RESTART=1
+	else
+		# the controller's own files are no reason to restart the daemon
+		for f in "$CFG" "$UNITD/$UNIT" "$HA_DROPIN" /etc/modules-load.d/easyagw.conf; do
+			! changed "$f" || RESTART=1
+		done
+	fi
+	if [ "$RESTART" = 1 ] || [ "$NEWBIN" = 1 ]; then
 		say "restarting the daemon"
 		systemctl restart "$UNIT"
 	fi
-else
+elif [ "$STANDBY" = 0 ]; then
 	say "starting the daemon (role: $INITIAL_ROLE)"
 	systemctl start "$UNIT"
 fi
@@ -358,11 +447,16 @@ if [ "$NOAPI" = 0 ] && [ -z "${EASYCORE_MANAGED_BY:-}" ]; then
 	fi
 fi
 
+if [ "$STANDBY" = 1 ]; then
+	say "pair node, not active: the daemon stays stopped until the HA controller makes this node active ($VERSION, commit $GOT; $CHANGED files written, $KEPT kept)"
+	exit 0
+fi
+
 TOKEN=$(head -n 1 /etc/easyagw/admin.token)
 for _ in $(seq 1 30); do
 	if curl -fsS -m 2 -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8085/api/v1/status" >/dev/null 2>&1; then
 		say "the daemon's admin API answers on 127.0.0.1:8085 ($VERSION, commit $GOT, role $INITIAL_ROLE; $CHANGED files written, $KEPT kept)"
-		[ "$HA" = 0 ] || echo "Pair node: the daemon runs as standby. The HA controller writes /run/easyagw/role and adds TWAG_IP on the active node."
+		[ "$PAIRED" = 0 ] || echo "Pair node, active: the HA controller writes /run/easyagw/role and adds TWAG_IP."
 		exit 0
 	fi
 	sleep 2
