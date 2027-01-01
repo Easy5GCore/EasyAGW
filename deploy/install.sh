@@ -414,10 +414,11 @@ put_all
 systemctl daemon-reload
 systemctl enable -q "$UNIT"
 [ "$HA" = 0 ] || ha_units
-# On a paired node the daemon runs only while the controller's marker is there (the drop-in's condition): elsewhere a
-# start does nothing, and the controller stops a daemon that should not run.
+# A node that is HA but not the active (no controller marker) keeps its daemon stopped: a paired standby (the drop-in's
+# condition gates it), or an --ha node not yet paired (it must not start active and seize the floating TWAG_IP that the
+# pair's active holds; it stays stopped until the pairing makes it a standby, then the controller runs it on takeover).
 STANDBY=0
-[ "$PAIRED" = 0 ] || [ -e "$HA_MARKER" ] || STANDBY=1
+[ "$HA" = 0 ] || [ -e "$HA_MARKER" ] || STANDBY=1
 if systemctl is-active -q "$UNIT"; then
 	RESTART=0
 	if [ "$HA" = 0 ]; then
