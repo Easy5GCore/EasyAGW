@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"github.com/Easy5GCore/EasyAGW/mgmt/internal/hanet"
@@ -27,6 +29,9 @@ import (
 // switchover by talking to this controller over its control socket (hactl), so
 // the controller serves no HTTP of its own.
 func haRun(args []string) error {
+	if len(args) > 0 && args[0] == "render-standby" {
+		return renderStandby()
+	}
 	fs := flag.NewFlagSet("ha", flag.ExitOnError)
 	cfgPath := fs.String("config", hanet.DefaultConfigPath, "EasyAGW HA configuration file")
 	nodePath := fs.String("node", hanode.Path, "node identity file")
@@ -73,4 +78,39 @@ func haRun(args []string) error {
 	}
 	log.Info("starting the EasyAGW HA controller", "node", string(node.ID), "peer", string(node.Peer.ID))
 	return ctl.Run(ctx)
+}
+
+// renderStandby is `easyagw-api ha render-standby`: it re-renders this standby
+// node's own files (easyagw-ha-render.service, on a timer and once at join).
+//
+// The canonical products (core/IMS/DNS) render a standby's files from their
+// replicated database; EasyAGW keeps no database, so a standby's files come
+// from its own site file, exactly like a single node's. The rendering is
+// therefore the kit's install.sh --config-only: it renders the daemon config
+// and the pair's files (HA is implied by NODE_ID in the site file) and builds
+// no binary. --config-only leaves the network and the daemon alone, so a
+// standby's daemon stays stopped and no address flaps. It is refused on the
+// active node, whose files come from its own deployments.
+func renderStandby() error {
+	if _, err := os.Stat(hanode.Path); err != nil {
+		return fmt.Errorf("not a node of a pair (no %s): nothing to render", hanode.Path)
+	}
+	if _, err := os.Stat(hanode.ActiveMarker); err == nil {
+		return errors.New("this node is active: its files come from its deployments, not a standby rendering")
+	}
+	env := installedEnv(envFile)
+	kit := env("EASYAGW_KIT")
+	if kit == "" {
+		return errors.New("EASYAGW_KIT is not set (the kit checkout): cannot find install.sh")
+	}
+	site := env("EASYAGW_SITE")
+	if site == "" {
+		site = "/etc/easyagw-kit/site.env"
+	}
+	cmd := exec.Command(filepath.Join(kit, "deploy", "install.sh"), "--site", site, "--config-only")
+	cmd.Stdout, cmd.Stderr, cmd.Env = os.Stdout, os.Stderr, os.Environ()
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("install.sh --config-only (standby render): %w", err)
+	}
+	return nil
 }

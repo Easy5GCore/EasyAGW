@@ -172,6 +172,8 @@ fi
 UNITD=/etc/systemd/system
 HA_TARGET=easyagw-ha-active.target
 HA_CONTROLLER=easyagw-ha.service
+HA_RENDER=easyagw-ha-render.service
+HA_RENDER_TIMER=easyagw-ha-render.timer
 # this name, not ha.conf: leaving or dissolving a pair removes the drop-ins by it (hanet.DropInName)
 HA_DROPIN=$UNITD/$UNIT.d/20-easyagw-ha.conf
 HA_CFG=/etc/easyagw/ha/agw.yaml
@@ -185,13 +187,16 @@ NETD=/etc/systemd/network
 # ha_files: render the pair's files and add them to FILES
 ha_files() {
 	render "$D/easyagw-ha.yaml.in" "$ST/agw.yaml"
-	cp "$ROOT/systemd/$HA_CONTROLLER" "$ROOT/systemd/easyagwha.slice" "$ROOT/systemd/$HA_TARGET" "$ST/"
+	cp "$ROOT/systemd/$HA_CONTROLLER" "$ROOT/systemd/easyagwha.slice" "$ROOT/systemd/$HA_TARGET" \
+	   "$ROOT/systemd/$HA_RENDER" "$ROOT/systemd/$HA_RENDER_TIMER" "$ST/"
 	local own='|root:easyagw'
 	if [ "$DRY" = 1 ] && ! getent group easyagw >/dev/null; then own=''; fi
 	FILES+=(
 		"$HA_CFG|agw.yaml|0640$own"
 		"$UNITD/$HA_CONTROLLER|$HA_CONTROLLER|0644"
 		"$UNITD/easyagwha.slice|easyagwha.slice|0644"
+		"$UNITD/$HA_RENDER|$HA_RENDER|0644"
+		"$UNITD/$HA_RENDER_TIMER|$HA_RENDER_TIMER|0644"
 	)
 	if [ "$PAIRED" = 1 ]; then
 		cp "$ROOT/systemd/$UNIT.d/ha.conf" "$ST/"

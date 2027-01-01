@@ -1,0 +1,23 @@
+[Unit]
+Description=EasyAGW HA: render the standby node's files from its site file
+Documentation=https://github.com/Easy5GCore/EasyAGW
+# Only the standby node of an HA pair: the active node's files come from its own
+# deployments (the active marker exists only while this node is active). A single
+# node has no node.yaml and never runs it.
+ConditionPathExists=/etc/easyagw/node.yaml
+ConditionPathExists=!/run/easyagw/ha/active
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# EasyAGW keeps no replicated database, so a standby's files come from its own
+# site file: the rendering is the kit's install.sh --config-only (no binary
+# build, the network and the daemon are left alone, so a standby's daemon stays
+# stopped). It writes unit and config files and reloads systemd, so it runs as
+# root and is not sandboxed. EASYAGW_KIT (the kit checkout) comes from the API's
+# environment file.
+EnvironmentFile=/etc/easyagw-api/api.env
+ExecStart=/usr/local/bin/easyagw-api ha render-standby
+TimeoutStartSec=5min
+TimeoutStopSec=15s

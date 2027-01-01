@@ -1,0 +1,15 @@
+[Unit]
+Description=EasyAGW HA: keep the standby node's files rendered from its site file
+Documentation=https://github.com/Easy5GCore/EasyAGW
+ConditionPathExists=/etc/easyagw/node.yaml
+
+[Timer]
+# The standby re-renders its own files periodically; the service skips itself on
+# the active node (its condition on the active marker). A join enables this timer
+# and runs the service once.
+OnBootSec=3min
+OnUnitInactiveSec=2min
+RandomizedDelaySec=15s
+
+[Install]
+WantedBy=timers.target
