@@ -159,7 +159,10 @@ render() { # render <template> <out>
 	mkdir -p "$(dirname "$2")"
 	printf '%s' "$t" >"$2"
 }
-# --- the HA pair (deploy/easyagw-ha.yaml.in, ../systemd): only used with HA=1
+# --- the HA pair (deploy/easyagw-ha.yaml.in, ../systemd): the controller unit, its config (agw.yaml) and the active
+# target are installed on every node (like EasyIMS), inert until the pairing writes node.yaml (the unit's
+# ConditionPathExists gate), so a single node can be adopted without first reinstalling. Only the drop-in that binds
+# the daemon to the active target, the add-wants and ha_floating stay paired-only.
 HA_ACCESS_BLOCK='' HA_CLEANUP_LINKS=gtp0 HA_CLEANUP_PREFIXES=''
 [ "$ACCESS_SIDE" != yes ] || HA_ACCESS_BLOCK="access:"$'\n'"  interface: $A"$'\n'"  gateway: $ACCESS_GATEWAY_IP"$'\n'
 if [ "$TUNNEL_ON" = yes ]; then
@@ -265,7 +268,7 @@ FILES=(
 )
 # a not-yet-existing user: put cannot chown to it in a dry run
 if [ "$DRY" = 1 ] && ! getent group easyagw >/dev/null; then FILES[0]="$CFG|config.yaml|0660"; fi
-[ "$HA" = 0 ] || ha_files
+ha_files
 
 if [ "$DRY" = 1 ]; then
 	if [ "$PRINT" = 1 ]; then print_files; exit 0; fi
@@ -408,12 +411,12 @@ if [ "$NOAPI" = 0 ] && [ -z "${EASYCORE_MANAGED_BY:-}" ]; then
 fi
 
 # --- the files
-[ "$HA" = 0 ] || install -d -m 0750 -o root -g easyagw "$(dirname "$HA_CFG")"
+install -d -m 0750 -o root -g easyagw "$(dirname "$HA_CFG")"
 put_all
 [ "$PAIRED" = 0 ] || ha_floating
 systemctl daemon-reload
 systemctl enable -q "$UNIT"
-[ "$HA" = 0 ] || ha_units
+ha_units
 # A node that is HA but not the active (no controller marker) keeps its daemon stopped: a paired standby (the drop-in's
 # condition gates it), or an --ha node not yet paired (it must not start active and seize the floating TWAG_IP that the
 # pair's active holds; it stays stopped until the pairing makes it a standby, then the controller runs it on takeover).
