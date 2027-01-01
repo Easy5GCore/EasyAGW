@@ -6,14 +6,14 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 import { Link, useRouterState } from '@tanstack/react-router'
 import { ExternalLink } from 'lucide-react'
-import { useMe } from '@/lib/auth'
+import { useOwner } from '@/lib/auth'
 import { appPath, embed } from '@/lib/env'
 import { isReadOnlyPage, locked, managerUrl, showsBanner } from '@/lib/owner'
 import { Button, Callout } from '@/components/ui'
 
 /** useManagedState says whether the current page is owned for this person and why. */
 export function useManagedState() {
-  const { data: me } = useMe()
+  const { data: me } = useOwner()
   const path = appPath(useRouterState({ select: (s) => s.location.pathname }))
   const isLocked = locked(me?.owned, embed)
   return { me, path, banner: isLocked && showsBanner(path), readOnly: isLocked && isReadOnlyPage(path) }

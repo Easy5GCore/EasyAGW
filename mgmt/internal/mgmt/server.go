@@ -37,6 +37,11 @@ type Server struct {
 	cfgMu sync.Mutex
 	// pair is the state of the HA pairing (hapairing.go).
 	pair *haPairing
+	// sessMu guards sess; sess are live web logins (auth.go), keyed by the
+	// session token's hash. authMu guards the accounts file.
+	sessMu sync.Mutex
+	sess   map[string]authSession
+	authMu sync.Mutex
 }
 
 // New makes a server. run nil runs commands on the host.
@@ -52,6 +57,10 @@ func New(cfg Config, run Runner, log *slog.Logger) *Server {
 	s := &Server{cfg: cfg, run: run, audit: a, log: log, rl: map[string]bucket{}, httpc: &http.Client{Timeout: 30 * time.Second}}
 	s.pair = newHAPairing(s)
 	s.jobs = NewJobs(cfg.Now, a, filepath.Join(cfg.State, "jobs"))
+	s.sess = map[string]authSession{}
+	if err := s.seedAdmin(); err != nil {
+		log.Warn("auth: could not seed the default administrator", "err", err)
+	}
 	return s
 }
 
@@ -76,6 +85,19 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /api/v1/owner/release", s.release)
 	m.HandleFunc("GET /api/v1/owner/nodes", s.ownerNodes)
 	m.HandleFunc("POST /api/v1/owner/pins/ack", own(s.pinAck))
+
+	// admin accounts: a person's username-and-password login to this node's
+	// own web UI (auth.go), beside the owner token. The handlers authenticate
+	// themselves (a session bearer or the owner token), so they are not wrapped
+	// in own(); login is public and rate-limited.
+	m.HandleFunc("POST /api/v1/auth/login", s.authLogin)
+	m.HandleFunc("POST /api/v1/auth/logout", s.authLogout)
+	m.HandleFunc("GET /api/v1/auth/me", s.authMe)
+	m.HandleFunc("POST /api/v1/auth/password", s.authPassword)
+	m.HandleFunc("GET /api/v1/users", s.listUsers)
+	m.HandleFunc("POST /api/v1/users", s.createUser)
+	m.HandleFunc("PATCH /api/v1/users/{name}", s.patchUser)
+	m.HandleFunc("DELETE /api/v1/users/{name}", s.deleteUser)
 
 	// the node
 	m.HandleFunc("GET /api/v1/status", own(s.status))

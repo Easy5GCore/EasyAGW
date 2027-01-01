@@ -32,6 +32,14 @@
         { "path": "/certificates", "label": "Certificates", "icon": "ShieldCheck", "scope": "node" },
         { "path": "/owner", "label": "Ownership", "icon": "KeyRound", "scope": "node" }
       ]
+    },
+    {
+      "id": "access",
+      "title": "Access",
+      "items": [
+        { "path": "/users", "label": "Accounts", "icon": "Users", "scope": "node" },
+        { "path": "/account", "label": "My Account", "icon": "UserCog", "scope": "node" }
+      ]
     }
   ]
 }

@@ -19,6 +19,8 @@ import { BackupsPage } from '@/routes/backups'
 import { UpgradePage } from '@/routes/upgrade'
 import { CertificatesPage } from '@/routes/certificates'
 import { OwnerPage } from '@/routes/owner'
+import { AccountPage } from '@/routes/account'
+import { UsersPage } from '@/routes/users'
 
 // The text editor pages pull in Monaco; load them on demand.
 const FilesPage = lazy(() => import('@/routes/files').then((m) => ({ default: m.FilesPage })))
@@ -32,7 +34,13 @@ export function makeRouter(qc: QueryClient) {
     id: 'app',
     beforeLoad: async ({ location }) => {
       const me = await qc.fetchQuery({ queryKey: meKey, queryFn: fetchMe, staleTime: 30_000 })
-      if (me) return
+      if (me) {
+        // A session still on its initial password is sent to change it first.
+        if (me.via === 'session' && me.must_change && !location.pathname.endsWith('/account')) {
+          throw redirect({ href: `${base}/account` })
+        }
+        return
+      }
       if (embed) postToParent({ type: 'auth' })
       throw redirect({ href: `${base}/login?next=${encodeURIComponent(location.pathname)}` })
     },
@@ -62,6 +70,8 @@ export function makeRouter(qc: QueryClient) {
       route('/upgrade', UpgradePage),
       route('/certificates', CertificatesPage),
       route('/owner', OwnerPage),
+      route('/users', UsersPage),
+      route('/account', AccountPage),
     ]),
   ])
   return createRouter({ routeTree: tree, basepath: base || undefined, defaultPreload: 'intent' })

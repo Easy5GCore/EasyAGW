@@ -3,7 +3,7 @@ import { Link, useRouterState } from '@tanstack/react-router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   Activity, Archive, ArrowUpCircle, ChevronDown, FileCog, Gauge, History, KeyRound, LineChart, Link2, ListChecks, LogOut,
-  Menu as MenuIcon, Moon, ScrollText, Server, Settings2, ShieldCheck, SlidersHorizontal, Sun, Wifi, X,
+  Menu as MenuIcon, Moon, ScrollText, Server, Settings2, ShieldCheck, SlidersHorizontal, Sun, UserCog, Users, Wifi, X,
 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { useLogout } from '@/lib/auth'
@@ -32,6 +32,8 @@ const icons: Record<string, ReactNode> = {
   ArrowUpCircle: <ArrowUpCircle className="size-4" />,
   ShieldCheck: <ShieldCheck className="size-4" />,
   KeyRound: <KeyRound className="size-4" />,
+  Users: <Users className="size-4" />,
+  UserCog: <UserCog className="size-4" />,
 }
 
 export function Logo({ onDark = false, large = false }: { onDark?: boolean; large?: boolean }) {

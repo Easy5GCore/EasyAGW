@@ -22,6 +22,12 @@ pin as the EasyCore-ePDG kit's API, so EasyManager drives both the same way.
 | `POST /owner/release` | give the node back (audited) | owner or local |
 | `GET /owner/nodes` | this node (and its pair partner): letter, name, URL, certificate pin | owner |
 | `POST /owner/pins/ack` | acknowledge a staged API certificate's pin | owner |
+| `POST /auth/login` | sign in with a username and password; returns a session bearer token | open (rate-limited) |
+| `POST /auth/logout` | end the caller's session | owner or session |
+| `GET /auth/me` | who the caller is: username, role, `via` (owner or session), must-change | owner or session |
+| `POST /auth/password` | change the signed-in account's own password | session |
+| `GET /users`, `POST /users` | list admin accounts; add one | admin |
+| `PATCH /users/{name}`, `DELETE /users/{name}` | change (role, enabled, password) or remove an account | admin |
 | `GET /status` | node, `version` (the daemon's), `role`, kit revision, units, floating state, `access` (default mode, RadSec, `active_by_access_mode`, `tunnels`), `twag` (the daemon's whole status: STa, S2a, gtp0, listeners, sessions, APs), `pending` network change | owner |
 | `GET /version` | API and kit versions | owner |
 | `GET /jobs`, `GET /jobs/{id}` | jobs | owner |

@@ -374,20 +374,30 @@ func (s *Server) auditRefused(r *http.Request, step string, of *ownerclaim.Offer
 
 // authOwner checks the owner token (and the caller address) and returns the owner.
 func (s *Server) authOwner(w http.ResponseWriter, r *http.Request) *Owner {
+	if !s.allowAuth(r) {
+		s.problem(w, 429, "owner.rate", "too many wrong tokens from this address: wait a minute")
+		return nil
+	}
 	o, err := s.loadOwner()
 	if err != nil {
 		s.fail(w, err)
 		return nil
 	}
-	if o == nil {
-		s.problem(w, 401, "owner.none", "this node has no owner: claim it with an owner code first")
-		return nil
-	}
-	if !s.allowAuth(r) {
-		s.problem(w, 429, "owner.rate", "too many wrong tokens from this address: wait a minute")
-		return nil
-	}
 	tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	// A web login (a session bearer, auth.go) authorises a person whether or
+	// not the node is owned yet. The handlers that read owner fields are
+	// machine paths reached with the owner token, so a session is given the
+	// owner record when there is one and an empty record otherwise.
+	if p := s.sessionPrincipal(tok); p != nil {
+		if o != nil {
+			return o
+		}
+		return &Owner{}
+	}
+	if o == nil {
+		s.problem(w, 401, "owner.none", "this node has no owner: claim it with an owner code first, or sign in")
+		return nil
+	}
 	if tok == "" || subtle.ConstantTimeCompare([]byte(hashToken(tok)), []byte(o.TokenHash)) != 1 {
 		s.noteAuthFail(r)
 		s.problem(w, 401, "owner.token", "the owner token is missing or wrong")

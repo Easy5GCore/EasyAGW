@@ -69,6 +69,7 @@ export interface Radsec {
   staged: { server?: RadsecCert; client_ca?: RadsecCert[]; warnings: string[] } | null
 }
 
+export interface Me { username: string; role: 'admin' | 'operator' | 'viewer' | string; via: 'owner' | 'session'; must_change?: boolean }
 export interface Owner { owned: boolean; manager_name?: string; manager_url?: string; version?: string; claimed_at?: string; updated_at?: string; token_prefix?: string; account?: string; caller_addresses?: string[]; nodes?: { letter?: string; name?: string; url?: string; fingerprint?: string }[]; code?: { state: string; expires_in_s: number } }
 
 // --- HA
