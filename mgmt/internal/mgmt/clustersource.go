@@ -16,9 +16,10 @@ import (
 
 // clusterSource is the stored core source.
 type clusterSource struct {
-	Addresses []string `json:"addresses"`
-	CAPEM     string   `json:"ca_pem,omitempty"`
-	Token     string   `json:"token,omitempty"`
+	Addresses   []string `json:"addresses"`
+	CAPEM       string   `json:"ca_pem,omitempty"`
+	Fingerprint string   `json:"fingerprint,omitempty"`
+	Token       string   `json:"token,omitempty"`
 }
 
 func (s *Server) readClusterSource() clusterSource {
@@ -30,18 +31,25 @@ func (s *Server) readClusterSource() clusterSource {
 }
 
 func (cs clusterSource) config() coresource.Config {
-	return coresource.Config{Addresses: cs.Addresses, CAPEM: cs.CAPEM, Token: cs.Token}
+	return coresource.Config{Addresses: cs.Addresses, CAPEM: cs.CAPEM, Fingerprint: cs.Fingerprint, Token: cs.Token}
 }
 
 // clusterSourceView is GET /api/v1/cluster/source: the source without its
 // secret (booleans say whether the CA and token are set).
 func (s *Server) clusterSourceView(w http.ResponseWriter, _ *http.Request, _ *Owner) {
+	s.json(w, 200, s.clusterSourceInfo())
+}
+
+// clusterSourceInfo is the source without its secret (booleans say whether
+// the CA, fingerprint pin and token are set).
+func (s *Server) clusterSourceInfo() map[string]any {
 	cs := s.readClusterSource()
-	s.json(w, 200, map[string]any{
-		"addresses": cs.Addresses,
-		"ca_set":    cs.CAPEM != "",
-		"token_set": cs.Token != "",
-	})
+	return map[string]any{
+		"addresses":       cs.Addresses,
+		"ca_set":          cs.CAPEM != "",
+		"fingerprint_set": cs.Fingerprint != "",
+		"token_set":       cs.Token != "",
+	}
 }
 
 // clusterSourcePut is PUT /api/v1/cluster/source: set where to read the
@@ -58,8 +66,7 @@ func (s *Server) clusterSourcePut(w http.ResponseWriter, r *http.Request, _ *Own
 	}
 	s.invalidateCoreCache()
 	s.audit.Write(AuditEntry{Action: "cluster.source.set", Result: "ok", Remote: clientIP(r), Detail: map[string]any{"addresses": in.Addresses}})
-	cs := s.readClusterSource()
-	s.json(w, 200, map[string]any{"addresses": cs.Addresses, "ca_set": cs.CAPEM != "", "token_set": cs.Token != ""})
+	s.json(w, 200, s.clusterSourceInfo())
 }
 
 // clusterSourceDelete is DELETE /api/v1/cluster/source: stop reading the core

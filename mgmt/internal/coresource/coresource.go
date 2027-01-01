@@ -9,6 +9,7 @@ package coresource
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/Easy5GCore/EasyAGW/mgmt/internal/cluster"
@@ -29,8 +31,15 @@ const DefaultPort = "8443"
 // never logged or returned to a reader.
 type Config struct {
 	Addresses []string // the core nodes' management addresses (host or host:port)
-	CAPEM     string   // the core's CA certificate(s), PEM (empty: the token alone authenticates)
-	Token     string   // a read-only (ha.read) bearer token
+	CAPEM     string   // the core's CA certificate(s), PEM (empty: pin by Fingerprint, or the token alone)
+	// Fingerprint is the SHA-256 of the core's TLS certificate (hex, colons
+	// and case ignored), the pin EasyManager already holds. Set, the
+	// connection is trusted only when the leaf matches it (the core signs
+	// its own certificate). Empty with no CAPEM: the certificate is not
+	// checked (the token still authenticates the gateway; the model holds no
+	// secret).
+	Fingerprint string
+	Token       string // a read-only (ha.read) bearer token
 }
 
 // Ready reports whether there is enough to try a read.
@@ -63,16 +72,42 @@ func Fetch(ctx context.Context, cfg Config) (*cluster.Model, error) {
 
 func client(cfg Config) (*http.Client, error) {
 	tc := &tls.Config{MinVersion: tls.VersionTLS12}
-	if cfg.CAPEM != "" {
+	switch {
+	case cfg.CAPEM != "":
 		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM([]byte(cfg.CAPEM)) {
 			return nil, fmt.Errorf("the core CA is not valid PEM")
 		}
 		tc.RootCAs = pool
-	} else {
-		tc.InsecureSkipVerify = true //nolint:gosec // no CA pinned yet; the bearer token authenticates the gateway to the core, and the model holds no secret
+	case cfg.Fingerprint != "":
+		want := normFingerprint(cfg.Fingerprint)
+		tc.InsecureSkipVerify = true //nolint:gosec // not unverified: VerifyConnection pins the certificate by its SHA-256 below
+		tc.VerifyConnection = func(cs tls.ConnectionState) error {
+			for _, c := range cs.PeerCertificates {
+				if normFingerprint(fmt.Sprintf("%x", sha256.Sum256(c.Raw))) == want {
+					return nil
+				}
+			}
+			return fmt.Errorf("the core's certificate does not match the pinned fingerprint")
+		}
+	default:
+		tc.InsecureSkipVerify = true //nolint:gosec // no pin; the bearer token authenticates the gateway to the core, and the model holds no secret
 	}
 	return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: tc, Proxy: nil}}, nil
+}
+
+// normFingerprint lowercases a SHA-256 fingerprint and drops its separators.
+func normFingerprint(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= '0' && r <= '9', r >= 'a' && r <= 'f':
+			b.WriteRune(r)
+		case r >= 'A' && r <= 'F':
+			b.WriteRune(r + ('a' - 'A'))
+		}
+	}
+	return b.String()
 }
 
 func fetchOne(ctx context.Context, hc *http.Client, token, addr string) (*cluster.Model, error) {
