@@ -209,10 +209,15 @@ apt_need modprobe:kmod ip:iproute2 curl:curl openssl:openssl
 if ! modinfo gtp >/dev/null 2>&1 && [ ! -d /sys/module/gtp ]; then
 	die "the kernel module gtp is not available for $(uname -r) (Ubuntu: linux-modules-extra-$(uname -r))"
 fi
-modprobe gtp || die "modprobe gtp failed"
+# A module already in the kernel satisfies the requirement: modprobe is refused when install.sh
+# runs as a child of a service with ProtectKernelModules=yes (the config-apply path through
+# easyagw-api), and that is harmless once the daemon's own +modprobe (or /etc/modules-load.d) has
+# loaded it. Only a module that is neither loadable nor loaded is a real failure.
+modprobe gtp || [ -d /sys/module/gtp ] || die "modprobe gtp failed (and gtp is not already loaded)"
 say "kernel $(uname -r): gtp module loaded"
 if [ "$TUNNEL_ON" = yes ]; then
-	modprobe ip_gre && modprobe bridge || die "the tunnel terminator needs the ip_gre and bridge kernel modules (Ubuntu: linux-modules-extra-$(uname -r))"
+	{ modprobe ip_gre || [ -d /sys/module/ip_gre ]; } && { modprobe bridge || [ -d /sys/module/bridge ]; } \
+		|| die "the tunnel terminator needs the ip_gre and bridge kernel modules (Ubuntu: linux-modules-extra-$(uname -r))"
 	say "ip_gre and bridge modules loaded"
 fi
 
