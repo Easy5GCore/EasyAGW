@@ -31,7 +31,7 @@ var JoinSteps = []string{
 	"Check the bundle and this host",
 	"Identity, keys and host settings (softdog, no unattended upgrades of the pair's packages)",
 	"Pair link (transit address, WireGuard ha0)",
-	"Databases for the pair (MariaDB replica, binary log, GTID)",
+	"Data side for the pair (nothing to do: the gateway keeps no database)",
 	"HA controller as standby",
 	"Data from the active node (first seed)",
 	"Render this node's files from the replicated data",
@@ -74,7 +74,7 @@ func (e *Env) Join(ctx context.Context, in JoinInput) error {
 				return err
 			}
 			if len(fl) > 0 && !r.exists(hanode.Path) {
-				return errors.New("this node serves an IMS of its own: join a freshly installed node")
+				return errors.New("this node serves a gateway of its own: join a freshly installed node")
 			}
 			// A router outside the pair announcing a floating address is
 			// refused now when this node's OSPF runs already, else after
@@ -132,10 +132,10 @@ func (e *Env) Join(ctx context.Context, in JoinInput) error {
 			}
 			return r.waitAddrs(ctx, hanode.LinkInterface, []netip.Addr{own.Link})
 		}},
-		{name: JoinSteps[3], disrupts: "MariaDB restarts on this node (it serves nothing yet)", do: func(ctx context.Context, r *run) error {
+		{name: JoinSteps[3], disrupts: "nothing: the gateway keeps no database, so nothing restarts", do: func(ctx context.Context, r *run) error {
 			if r.dry {
-				r.note("would write the MariaDB drop-in (binary log, GTID, server_id 2, read_only) restarting it if it changed")
-				r.note("would create the MariaDB accounts ha_repl and ha_admin for the peer's link address %s", peer.Link)
+				r.note("would write no database settings and restart nothing: the gateway keeps no database")
+				r.note("would create no database accounts for the peer's link address %s: the gateway keeps no database", peer.Link)
 				return nil
 			}
 			d := e.Data(node)
@@ -143,11 +143,11 @@ func (e *Env) Join(ctx context.Context, in JoinInput) error {
 			if err != nil {
 				return err
 			}
-			r.note("database configuration for the pair: changed %t", changed)
+			r.note("data side configuration for the pair: changed %t (the gateway keeps no database)", changed)
 			if err := d.ProvisionUsers(ctx); err != nil {
 				return err
 			}
-			r.note("replication accounts for node a's link address %s", peer.Link)
+			r.note("nothing to set up for node a's link address %s: the gateway keeps no database", peer.Link)
 			return nil
 		}},
 		{name: JoinSteps[4], do: func(ctx context.Context, r *run) error {
@@ -179,7 +179,7 @@ func (e *Env) Join(ctx context.Context, in JoinInput) error {
 		}},
 		{name: JoinSteps[5], do: func(ctx context.Context, r *run) error {
 			if r.dry {
-				r.note("would wait until node a seeded this node's databases (MariaDB dump stream and replication; the controller clears its seed request)")
+				r.note("would wait until node a seeded this node's files (the controller syncs them, then clears its seed request)")
 				return nil
 			}
 			if err := r.until(ctx, r.env.wait(r.env.SeedWait, 30*time.Minute), func() (bool, string, error) {

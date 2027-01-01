@@ -119,6 +119,11 @@ func NewJobs(now func() time.Time, a *Audit, dir string) *Jobs {
 func (m *Jobs) exec(j *Job) {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
+	m.execute(j)
+}
+
+// execute runs a job and records how it ended.
+func (m *Jobs) execute(j *Job) {
 	m.mu.Lock()
 	t := m.now().UTC()
 	j.State, j.Started = JobRunning, &t
@@ -165,6 +170,30 @@ func (m *Jobs) Submit(kind, title string, run func(ctx context.Context, j *JobCt
 		m.mu.Unlock()
 		return nil, ErrBusy
 	}
+}
+
+// SubmitDetached runs a job at once on its own, outside the serial queue and without the write lock: for a run that
+// itself waits for a queued job. after (optional) runs once the result is saved.
+func (m *Jobs) SubmitDetached(kind, title string, run func(ctx context.Context, j *JobCtx) error, after func()) *Job {
+	m.mu.Lock()
+	m.seq++
+	j := &Job{ID: fmt.Sprintf("%d-%d", m.now().Unix(), m.seq), Kind: kind, Title: title, State: JobQueued, Created: m.now().UTC(), Log: []string{}, run: run}
+	m.byID[j.ID] = j
+	m.order = append(m.order, j.ID)
+	if len(m.order) > maxJobs {
+		m.dropLocked(m.order[0])
+		m.order = m.order[1:]
+	}
+	m.saveLocked(j)
+	id := *j
+	m.mu.Unlock()
+	go func() {
+		m.execute(j)
+		if after != nil {
+			after()
+		}
+	}()
+	return &id
 }
 
 // RunSync runs f now, one write at a time with the jobs.

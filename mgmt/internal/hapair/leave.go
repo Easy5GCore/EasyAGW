@@ -38,10 +38,10 @@ const leavingMarker = "LEAVING"
 // LeaveSteps are the names of Leave's steps, in order.
 var LeaveSteps = []string{
 	"Check this node and the peer",
-	"Stop the HA controller and the IMS",
+	"Stop the HA controller and the gateway",
 	"Move the identity, the pair's keys and the HA state aside",
 	"Remove the HA units and the pair link",
-	"Release the databases (single-node settings)",
+	"Release the pair's data side (nothing to do: the gateway keeps no database)",
 	"Clear the runtime state",
 	"Summary",
 }
@@ -193,7 +193,7 @@ func (r *run) notServing(ctx context.Context) error {
 	if err == nil && fresh {
 		switch st.Role {
 		case ha.RoleActive, ha.RolePromoting:
-			return fmt.Errorf("this node is %s: it serves the IMS. Switch over first (or dissolve the pair here to keep it as a single node)", st.Role)
+			return fmt.Errorf("this node is %s: it serves the gateway. Switch over first (or dissolve the pair here to keep it as a single node)", st.Role)
 		case ha.RoleDemoting:
 			return errors.New("this node is demoting: wait until it is the standby")
 		}
@@ -203,9 +203,20 @@ func (r *run) notServing(ctx context.Context) error {
 	}
 	// The controller may be stopped: the IMS must not run here either.
 	if out, err := r.query(ctx, "systemctl", "is-active", hanode.ActiveTarget); err == nil && strings.TrimSpace(out) == "active" {
-		return fmt.Errorf("%s is active: the IMS runs on this node. Switch over first", hanode.ActiveTarget)
+		return fmt.Errorf("%s is active: the gateway runs on this node. Switch over first", hanode.ActiveTarget)
 	}
 	return nil
+}
+
+// StaysOnLeave says that taking this node out of the pair means Dissolve, not
+// Leave: it is the active node, or a dissolve stopped half-way here.
+func (e *Env) StaysOnLeave() bool {
+	r := &run{env: e}
+	if last := r.lastDissolved(); last != "" && r.exists(filepath.Join(last, dissolvingMarker)) {
+		return true
+	}
+	st, fresh, err := e.Status()
+	return err == nil && fresh && st.Role == ha.RoleActive
 }
 
 // Leave takes this node, which is not active, out of its pair (see above).
@@ -308,7 +319,7 @@ func (e *Env) Leave(ctx context.Context, in LeaveInput) error {
 			// (systemctl refuses to stop a unit it cannot load): the first
 			// run stopped the IMS already.
 			if !r.exists(hanet.TargetPath) {
-				r.note("%s is already removed: an earlier run stopped the IMS", hanode.ActiveTarget)
+				r.note("%s is already removed: an earlier run stopped the gateway", hanode.ActiveTarget)
 				return nil
 			}
 			units := []string{hanode.ActiveTarget}
@@ -333,9 +344,9 @@ func (e *Env) Leave(ctx context.Context, in LeaveInput) error {
 			return r.clearRuntime()
 		}},
 		{name: LeaveSteps[6], do: func(ctx context.Context, r *run) error {
-			r.note("this node left the pair: it serves nothing and starts no IMS at boot (nothing was redeployed)")
-			r.note("the old identity, keys, passwords and HA state are in %s (root only; easyagw-api ha archives lists it)", orNone(dir))
-			r.note("the databases keep their contents; a new pairing or a Replace re-seeds them from the active node")
+			r.note("this node left the pair: it serves nothing and starts no gateway at boot (nothing was redeployed)")
+			r.note("the old identity, keys, passwords and HA state are in %s (root only)", orNone(dir))
+			r.note("this node's files stay as they are; a new pairing or a Replace re-seeds them from the active node")
 			r.note("to pair again: create a join code on this node's High availability page and enter it on the active node (Make a pair, or Replace)")
 			if forced {
 				r.note("node %s still counts this node as its peer: Replace this node from node %s, or dissolve the pair there", node.Peer.ID, node.Peer.ID)

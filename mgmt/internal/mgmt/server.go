@@ -152,6 +152,7 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /api/v1/ha", own(s.haStatus))
 	m.HandleFunc("GET /api/v1/ha/status", own(s.haStatus))
 	m.HandleFunc("POST /api/v1/ha/switchover", own(s.haSwitchover))
+	m.HandleFunc("POST /api/v1/ha/leave", own(s.haLeave))
 	m.HandleFunc("GET /api/v1/ha/health", own(s.haHealth))
 	m.HandleFunc("POST /api/v1/ha/role", own(s.haSetRole))
 

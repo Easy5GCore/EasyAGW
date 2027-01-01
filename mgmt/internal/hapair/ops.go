@@ -51,8 +51,8 @@ var DissolveSteps = []string{
 	"Stop the HA controller (the node keeps serving)",
 	"Move the identity and the pair's keys aside",
 	"Remove the HA units and the pair link",
-	"Release the databases (single-node settings)",
-	"Redeploy the IMS as a single node",
+	"Release the pair's data side (nothing to do: the gateway keeps no database)",
+	"Redeploy the gateway as a single node",
 	"Clear the runtime state",
 	"Summary",
 }
@@ -235,8 +235,8 @@ func (e *Env) Dissolve(ctx context.Context) error {
 		{name: DissolveSteps[7], do: func(ctx context.Context, r *run) error {
 			r.note("this node is a single node again and keeps serving")
 			r.note("the old identity, keys and passwords are in %s (root only)", orNone(dir))
-			r.note("reboot at a quiet moment so nothing of the pair remains under /run; the databases keep their data and binary log")
-			r.note("take the other node out before you use it again (easyagw-api ha leave on it, or Leave the pair on its standby page): it still holds a copy of this IMS; a new pairing re-seeds it")
+			r.note("reboot at a quiet moment so nothing of the pair remains under /run; the gateway keeps no database, so there is no data to release")
+			r.note("take the other node out before you use it again (easyagw-api ha leave on it, or Leave the pair on its standby page): it still holds a copy of this gateway's files; a new pairing re-seeds it")
 			if dir != "" {
 				if _, err := r.remove(filepath.Join(dir, dissolvingMarker)); err != nil {
 					return err
@@ -338,16 +338,16 @@ func (r *run) removeHAUnits(ctx context.Context, node hanode.Node) error {
 // the pair link. The data stays.
 func (r *run) releaseData(ctx context.Context, node hanode.Node) error {
 	if r.dry {
-		r.note("would stop MariaDB's replication and make it writable, and drop the pair link from the databases' settings (the data stays)")
+		r.note("nothing to release: the gateway keeps no database; its files stay as they are")
 		return nil
 	}
 	if r.env.Data == nil {
-		return errors.New("no database access in this environment")
+		return errors.New("no data side access in this environment")
 	}
 	if err := r.env.Data(node).Release(ctx); err != nil {
-		return fmt.Errorf("databases: %w", err)
+		return fmt.Errorf("data side: %w", err)
 	}
-	r.note("MariaDB no longer replicates and is writable; the databases no longer bind to or wait for the pair link (the data stays)")
+	r.note("nothing released: the gateway keeps no database; its files stay as they are")
 	return nil
 }
 
@@ -398,7 +398,7 @@ func (r *run) redeploySingle(ctx context.Context, n hanode.Node) error {
 		return nil
 	}
 	if r.dry {
-		r.note("would write %s and restart %s: it deploys the IMS configuration in force as a single node and reports in %s", hactl.RedeployRequestFile, APIUnit, hactl.RedeployStatusFile)
+		r.note("would write %s and restart %s: it deploys the gateway configuration in force as a single node and reports in %s", hactl.RedeployRequestFile, APIUnit, hactl.RedeployStatusFile)
 		return nil
 	}
 	var id [6]byte

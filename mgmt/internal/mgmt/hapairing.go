@@ -48,9 +48,12 @@ type haPairing struct {
 	dir     string // offer.json, bundle.yaml, join.json, session.json
 	session bool   // a session goroutine runs
 	join    bool   // a join runs
+	leaving bool   // a leave or dissolve runs (haleave.go)
 
 	now         func() time.Time
 	env         func(out io.Writer, dry bool) *hapair.Env
+	leave       func(ctx context.Context, e *hapair.Env, in hapair.LeaveInput) error
+	dissolve    func(ctx context.Context, e *hapair.Env) error
 	keygen      func(ctx context.Context, e *hapair.Env) (string, error)
 	adopt       func(ctx context.Context, e *hapair.Env, in hapair.AdoptInput) error
 	replace     func(ctx context.Context, e *hapair.Env, in hapair.ReplaceInput) error
@@ -66,11 +69,13 @@ type haPairing struct {
 
 func newHAPairing(s *Server) *haPairing {
 	return &haPairing{
-		dir:    s.cfg.root(filepath.Join(filepath.Dir(hanode.Path), "ha", "pairing")),
-		now:    time.Now,
-		env:    newHAEnv,
-		keygen: func(ctx context.Context, e *hapair.Env) (string, error) { return e.Keygen(ctx) },
-		adopt:  func(ctx context.Context, e *hapair.Env, in hapair.AdoptInput) error { return e.Adopt(ctx, in) },
+		dir:      s.cfg.root(filepath.Join(filepath.Dir(hanode.Path), "ha", "pairing")),
+		now:      time.Now,
+		env:      newHAEnv,
+		leave:    func(ctx context.Context, e *hapair.Env, in hapair.LeaveInput) error { return e.Leave(ctx, in) },
+		dissolve: func(ctx context.Context, e *hapair.Env) error { return e.Dissolve(ctx) },
+		keygen:   func(ctx context.Context, e *hapair.Env) (string, error) { return e.Keygen(ctx) },
+		adopt:    func(ctx context.Context, e *hapair.Env, in hapair.AdoptInput) error { return e.Adopt(ctx, in) },
 		replace: func(ctx context.Context, e *hapair.Env, in hapair.ReplaceInput) error {
 			return e.ReplacePeer(ctx, in)
 		},
@@ -404,8 +409,8 @@ func (s *Server) haOfferCreate(w http.ResponseWriter, r *http.Request, _ *Owner)
 		s.problem(w, 409, "ha.paired", "this node is already part of a pair: it cannot join another")
 		return
 	}
-	if p.join {
-		s.problem(w, 409, "ha.busy", "a join is running on this node")
+	if p.join || p.leaving {
+		s.problem(w, 409, "ha.busy", "a join or leave is running on this node")
 		return
 	}
 	fp, err := s.certFingerprint()
@@ -716,8 +721,8 @@ func (s *Server) haSessionStart(w http.ResponseWriter, r *http.Request, _ *Owner
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.session {
-		s.problem(w, 409, "ha.busy", "a pairing is running")
+	if p.session || p.leaving {
+		s.problem(w, 409, "ha.busy", "a pairing or leave is running")
 		return
 	}
 	if err := p.save("session.json", f); err != nil {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/Easy5GCore/EasyAGW/mgmt/internal/hanet"
 	_ "github.com/Easy5GCore/EasyAGW/mgmt/internal/haprod" // names the shared HA module (EasyCore-HA) for EasyAGW
+	"github.com/Easy5GCore/EasyAGW/mgmt/internal/mgmt"
 	"github.com/Easy5GCore/EasyCore-HA/filedata"
 	"github.com/Easy5GCore/EasyCore-HA/ha"
 	"github.com/Easy5GCore/EasyCore-HA/hanode"
@@ -31,6 +32,9 @@ import (
 func haRun(args []string) error {
 	if len(args) > 0 && args[0] == "render-standby" {
 		return renderStandby()
+	}
+	if len(args) > 0 && args[0] == "leave" {
+		return haLeave(args[1:])
 	}
 	fs := flag.NewFlagSet("ha", flag.ExitOnError)
 	cfgPath := fs.String("config", hanet.DefaultConfigPath, "EasyAGW HA configuration file")
@@ -78,6 +82,17 @@ func haRun(args []string) error {
 	}
 	log.Info("starting the EasyAGW HA controller", "node", string(node.ID), "peer", string(node.Peer.ID))
 	return ctl.Run(ctx)
+}
+
+// haLeave is `easyagw-api ha leave [--force] [--dry-run]`: take this node out of its pair (root).
+func haLeave(args []string) error {
+	fs := flag.NewFlagSet("ha leave", flag.ExitOnError)
+	force := fs.Bool("force", false, "leave although the peer is silent or reports this node lost (not for the active node)")
+	dry := fs.Bool("dry-run", false, "check and say what would happen, change nothing")
+	_ = fs.Parse(args)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return mgmt.LeaveCLI(ctx, os.Stdout, *dry, *force)
 }
 
 // renderStandby is `easyagw-api ha render-standby`: it re-renders this standby

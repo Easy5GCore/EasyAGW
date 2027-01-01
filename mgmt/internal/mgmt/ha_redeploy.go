@@ -25,6 +25,7 @@ package mgmt
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"time"
 
@@ -82,10 +83,16 @@ func (s *Server) runHARedeploy(ctx context.Context, req hactl.RedeployRequest) {
 	// there would put the HA drop-in and the active-target want back and defeat
 	// the teardown, so it is left off.
 	args := []string{s.cfg.deploy("install.sh"), "--site", s.cfg.Site, "--config-only"}
+	single := true
 	if _, err := os.Stat(hanode.Path); err == nil {
-		args = append(args, "--ha")
+		args, single = append(args, "--ha"), false
 	}
 	j, err := s.jobs.Submit("ha.redeploy", "Converge to the pair configuration", func(ctx context.Context, jc *JobCtx) error {
+		if single {
+			if err := s.becomeSingle(ctx, jc); err != nil {
+				return err
+			}
+		}
 		_, err := s.unitRun(ctx, jc, "install.sh --ha --config-only: the pair configuration in force", "easyagw-ha-redeploy", args...)
 		return err
 	})
@@ -113,6 +120,19 @@ func (s *Server) runHARedeploy(ctx context.Context, req hactl.RedeployRequest) {
 		}
 		return
 	}
+}
+
+// becomeSingle is what a dissolved node needs before install.sh: the site file loses its pair keys (NODE_ID alone
+// implies --ha), and network.sh puts the floating address back into the persistent files (--config-only skips it).
+func (s *Server) becomeSingle(ctx context.Context, jc *JobCtx) error {
+	clear := map[string]string{}
+	for _, k := range []string{"NODE_ID", "PEER_NODE_NAME", "PEER_MGMT_IP", "PEER_TRANSIT_IP", "PEER_LOOPBACK"} {
+		clear[k] = ""
+	}
+	if _, status, _, detail := s.writeSettings(putSettingsIn{Values: clear, AcceptHandEdits: true}); status != 200 {
+		return fmt.Errorf("the site file could not be changed: %s", detail)
+	}
+	return s.step(ctx, jc, "network.sh: the host network of a single node", s.kitCmd("network.sh", false))
 }
 
 // reportRedeploy writes the status the engine polls (it keeps the request).

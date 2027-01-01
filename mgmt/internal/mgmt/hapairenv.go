@@ -37,7 +37,7 @@ func (noDB) EnsureSecrets(context.Context) error   { return nil }
 func (noDB) Install(context.Context) (bool, error) { return false, nil }
 func (noDB) ProvisionUsers(context.Context) error  { return nil }
 func (noDB) Promote(context.Context, bool) error   { return nil }
-func (noDB) Release(context.Context) error          { return nil }
+func (noDB) Release(context.Context) error         { return nil }
 
 // fileKEK stores the key-encryption key as 64 hex characters in a root-only
 // file, generating one on first read. EasyAGW has no replicated secret store,

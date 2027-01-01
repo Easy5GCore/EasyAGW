@@ -57,6 +57,7 @@ pin as the EasyCore-ePDG kit's API, so EasyManager drives both the same way.
 | `GET /ha`, `GET /ha/status` | the pair controller's view: `{"paired": false}`, else `{paired, stale, role, status {role, eligible, not_eligible, peer {role, management, eligible}}, peer {name, management, loopback}}`; `error` and `stale` when the controller does not answer | owner |
 | `GET /ha/health`, `POST /ha/role` | health for the pair controller; set the daemon's role | owner |
 | `POST /ha/switchover` | `{"target": "a"\|"b"}` (optional) hands the active role over; a target that is active already changes nothing; `409` with the controller's reason when refused | owner |
+| `POST /ha/leave` | `{"acknowledge": true, "force": false}` takes this node out of its pair. The active node is dissolved (it stays, as a single node that keeps serving; only while the peer is gone); any other node leaves (it serves nothing afterwards, nothing is redeployed; `force` when the peer is silent or reports this node lost). Checked first with a dry run: `409` `ha.refused` or `ha.leave_needs_force`; else `202` `{job_id, operation: "leave"\|"dissolve"}` | owner |
 | `GET /ha/pairing` | `{"session"?: {phase, stage, peer_address, checks[{name, ok, warning, detail}], error}}` | owner |
 | `POST /ha/pairing/offer` | on the node that joins: make a one-time join code `{id, state, code, fingerprint, expires}` | owner |
 | `DELETE /ha/pairing/offer` | cancel the join code | owner |

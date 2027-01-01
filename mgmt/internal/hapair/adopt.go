@@ -34,10 +34,10 @@ var AdoptSteps = []string{
 	"Check this host",
 	"Identity, keys and host settings (softdog, no unattended upgrades of the pair's packages)",
 	"Floating addresses to /run (before anything removes them)",
-	"Databases for the pair (MariaDB binary log, GTID)",
-	"Databases primary",
+	"Data side for the pair (nothing to do: the gateway keeps no database)",
+	"Data side primary (nothing to do)",
 	"HA controller, resuming as active",
-	"Redeploy the IMS for the pair",
+	"Redeploy the gateway for the pair",
 	"Summary",
 }
 
@@ -155,11 +155,11 @@ func (e *Env) Adopt(ctx context.Context, in AdoptInput) error {
 			}
 			return r.checkFloatingPresent(ctx, floating)
 		}},
-		{name: AdoptSteps[3], disrupts: "MariaDB restarts once (a few seconds): the web UI and the IMS components' database reads retry", do: func(ctx context.Context, r *run) error {
+		{name: AdoptSteps[3], disrupts: "nothing: the gateway keeps no database, so nothing restarts", do: func(ctx context.Context, r *run) error {
 			if r.dry {
-				r.note("would create the MariaDB replication and admin passwords (%s, 0600)", hanode.ConfigDir)
-				r.note("would write the MariaDB drop-in (binary log, GTID, server_id 1, read_only), restarting MariaDB if it changed")
-				r.note("would create the MariaDB accounts ha_repl and ha_admin for the peer's link address %s", peer.Link)
+				r.note("would create no database passwords in %s: the gateway keeps no database", hanode.ConfigDir)
+				r.note("would write no database settings and restart nothing: the gateway keeps no database")
+				r.note("would create no database accounts for the peer's link address %s: the gateway keeps no database", peer.Link)
 				return nil
 			}
 			d := e.Data(node)
@@ -170,22 +170,22 @@ func (e *Env) Adopt(ctx context.Context, in AdoptInput) error {
 			if err != nil {
 				return err
 			}
-			r.note("database configuration for the pair: changed %t", changed)
+			r.note("data side configuration for the pair: changed %t (the gateway keeps no database)", changed)
 			if err := d.ProvisionUsers(ctx); err != nil {
 				return err
 			}
-			r.note("replication accounts for the peer's link address %s", peer.Link)
+			r.note("nothing to set up for the peer's link address %s: the gateway keeps no database", peer.Link)
 			return nil
 		}},
-		{name: AdoptSteps[4], disrupts: "none beyond the previous step: MariaDB becomes writable", do: func(ctx context.Context, r *run) error {
+		{name: AdoptSteps[4], disrupts: "nothing: the gateway keeps no database", do: func(ctx context.Context, r *run) error {
 			if r.dry {
-				r.note("would make the databases primary (forced): MariaDB read_only OFF")
+				r.note("would make the databases primary (forced): a no-op, the gateway keeps no database")
 				return nil
 			}
 			if err := e.Data(node).Promote(ctx, true); err != nil {
 				return err
 			}
-			r.note("MariaDB writable (this node alone)")
+			r.note("nothing to promote: the gateway keeps no database")
 			return nil
 		}},
 		{name: AdoptSteps[5], disrupts: "nothing goes down: the controller finds the active marker and resumes as active; re-applying the active role gives FRR the HA rendering through frr-reload's delta (no FRR restart)", do: func(ctx context.Context, r *run) error {
@@ -210,7 +210,7 @@ func (e *Env) Adopt(ctx context.Context, in AdoptInput) error {
 			}
 			return nil
 		}},
-		{name: AdoptSteps[6], disrupts: "the web UI restarts (about 5 s, now in paired mode); the deployment restarts the IMS components whose files change, as every deployment does, and FRR takes the HA rendering through its reload delta; no address and no other service goes down", do: func(ctx context.Context, r *run) error {
+		{name: AdoptSteps[6], disrupts: "the web UI restarts (about 5 s, now in paired mode); the deployment restarts the gateway components whose files change, as every deployment does, and FRR takes the HA rendering through its reload delta; no address and no other service goes down", do: func(ctx context.Context, r *run) error {
 			return r.redeploy(ctx, node, "HA conversion: node a (easyagw-api ha adopt)")
 		}},
 		{name: AdoptSteps[7], do: func(ctx context.Context, r *run) error {
@@ -273,7 +273,7 @@ func (r *run) redeploy(ctx context.Context, n hanode.Node, reason string) error 
 		return nil
 	}
 	if r.dry {
-		r.note("would write %s and restart %s: it deploys the IMS configuration in force (the normal deployment) and reports in %s", hactl.RedeployRequestFile, APIUnit, hactl.RedeployStatusFile)
+		r.note("would write %s and restart %s: it deploys the gateway configuration in force (the normal deployment) and reports in %s", hactl.RedeployRequestFile, APIUnit, hactl.RedeployStatusFile)
 		r.note("would wait until the deployment is done; a network change with risks waits for Keep on the Network page")
 		return nil
 	}
