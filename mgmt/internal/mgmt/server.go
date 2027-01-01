@@ -156,6 +156,12 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /api/v1/ha/health", own(s.haHealth))
 	m.HandleFunc("POST /api/v1/ha/role", own(s.haSetRole))
 	m.HandleFunc("GET /api/v1/ha/role", s.haRole) // public: the peer's "ha leave" precheck reads it (no secret)
+	m.HandleFunc("GET /api/v1/ha/cluster", own(s.haCluster))
+
+	// the cluster source (clustersource.go): where to read the core's cluster model for the diagram
+	m.HandleFunc("GET /api/v1/cluster/source", own(s.clusterSourceView))
+	m.HandleFunc("PUT /api/v1/cluster/source", own(s.clusterSourcePut))
+	m.HandleFunc("DELETE /api/v1/cluster/source", own(s.clusterSourceDelete))
 
 	// the join-code pairing (hapairing.go): the operator's side, with the owner token
 	m.HandleFunc("GET /api/v1/ha/pairing", own(s.haPairingGet))

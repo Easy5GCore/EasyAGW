@@ -2,15 +2,19 @@ import { useQuery } from '@tanstack/react-query'
 import { Link2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import type { HAStatus } from '@/lib/types'
+import type { ClusterModel } from '@/lib/cluster'
 import { useStatus } from '@/lib/hooks'
+import { agwSwitchCall, agwSwitchCaps } from '@/lib/clusteractions'
 import { Badge, Callout, ErrorBox, PageHeader } from '@/components/ui'
 import { Fact, FactCard, Loading, SectionLayout, roleTone, title } from '@/components/common'
 import { NodePair } from '@/components/ha/NodePair'
+import { ClusterDiagram } from '@/components/ha/ClusterDiagram'
 import { HAPairingView } from '@/components/ha/HAPairing'
 
 export function HAPage() {
   const ha = useQuery({ queryKey: ['ha-status'], queryFn: () => api.get<HAStatus>('/ha/status'), refetchInterval: 2_000 })
   const health = useQuery({ queryKey: ['ha-health'], queryFn: () => api.get<{ ok?: boolean; error?: string; checks?: Record<string, unknown> }>('/ha/health'), refetchInterval: 5_000, retry: false })
+  const cluster = useQuery({ queryKey: ['ha-cluster'], queryFn: () => api.get<ClusterModel>('/ha/cluster'), refetchInterval: 3_000, retry: false })
   const status = useStatus()
   const h = ha.data
   const header = (
@@ -40,12 +44,23 @@ export function HAPage() {
       </FactCard>
     </>
   )
+  const clusterView = (
+    <>
+      {cluster.error && <ErrorBox error={cluster.error} />}
+      <ClusterDiagram
+        model={cluster.data}
+        here={{ kind: 'agw', node: status.data?.node?.letter ?? 'a' }}
+        actions={{ caps: agwSwitchCaps(null, true), onMakeActive: agwSwitchCall((path, body) => api.post(path, body)) }}
+      />
+    </>
+  )
   return (
     <SectionLayout
       id="ha"
       header={header}
       sections={[
         { id: 'overview', label: 'Overview', content: overview },
+        { id: 'cluster', label: 'Cluster', content: clusterView },
         { id: 'pairing', label: 'Pairing', content: <HAPairingView paired={h.paired} role={h.role ?? ''} status={status.data} /> },
       ]}
     />

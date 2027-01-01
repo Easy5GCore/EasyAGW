@@ -86,6 +86,7 @@ func (c Config) Defaults() Config {
 
 func (c Config) deploy(script string) string { return filepath.Join(c.Kit, "deploy", script) }
 func (c Config) ownerFile() string           { return filepath.Join(c.Etc, "owner.json") }
+func (c Config) clusterSourceFile() string   { return filepath.Join(c.Etc, "cluster-source.json") }
 func (c Config) offerFile() string           { return filepath.Join(c.Etc, "offer.json") }
 func (c Config) certFile() string            { return filepath.Join(c.Etc, "tls", "api.crt") }
 func (c Config) keyFile() string             { return filepath.Join(c.Etc, "tls", "api.key") }
