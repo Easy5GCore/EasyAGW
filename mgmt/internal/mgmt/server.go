@@ -234,6 +234,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	s.takePreseed()
 	go s.serveLocal(ctx)
 	go s.watchHARedeploy(ctx) // service a pairing session's converge request
+	go s.serveRole(ctx)       // the public read-only role on :7846, for the cluster diagram
 
 	ln, err := oscfg.ListenFreebind(ctx, s.cfg.Listen)
 	if err != nil {
