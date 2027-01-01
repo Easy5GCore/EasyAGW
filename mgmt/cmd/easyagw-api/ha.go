@@ -108,7 +108,12 @@ func renderStandby() error {
 		site = "/etc/easyagw-kit/site.env"
 	}
 	cmd := exec.Command(filepath.Join(kit, "deploy", "install.sh"), "--site", site, "--config-only")
-	cmd.Stdout, cmd.Stderr, cmd.Env = os.Stdout, os.Stderr, os.Environ()
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	// EASYCORE_MANAGED_BY=easymanager marks this as an authorized internal run:
+	// it passes the kit's owner guard on an EasyManager-owned node, and makes
+	// install.sh skip network.sh and the API replacement (a render touches
+	// neither), leaving only the config and the pair's files rendered.
+	cmd.Env = append(os.Environ(), "EASYCORE_MANAGED_BY=easymanager")
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("install.sh --config-only (standby render): %w", err)
 	}
