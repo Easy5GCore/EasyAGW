@@ -23,11 +23,14 @@ test:
 vet:
 	$(GOENV) go vet ./...
 
+# Our Go files, never vendored third-party code (not ours to format).
+GOFMT_DIRS := $(shell find . -type f -name '*.go' -not -path '*/vendor/*' -printf '%h\n' | sort -u)
+
 fmt:
-	gofmt -w .
+	gofmt -w $(GOFMT_DIRS)
 
 fmt-check:
-	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
+	@out="$$(gofmt -l $(GOFMT_DIRS))"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 
 staticcheck:
 	staticcheck ./...

@@ -37,7 +37,7 @@ jobs:
           go-version-file: mgmt/go.mod
           cache-dependency-path: mgmt/go.sum
       - name: gofmt
-        run: test -z "$(gofmt -l .)"
+        run: test -z "$(gofmt -l $(find . -type f -name '*.go' -not -path '*/vendor/*' -printf '%h\n' | sort -u))"
       - name: Build
         run: go build ./...
       - name: go vet
