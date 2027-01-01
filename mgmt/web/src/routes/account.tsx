@@ -34,11 +34,6 @@ export function AccountPage() {
         </Callout>
       ) : (
         <div className="max-w-md space-y-4">
-          {me?.must_change && (
-            <Callout tone="warn" title="Choose a new password">
-              This account still uses its initial password. Set a new one to finish signing in.
-            </Callout>
-          )}
           <Card>
             <CardHeader title={`Signed in as ${me?.username ?? ''}${me?.role ? ` — ${me.role}` : ''}`} />
             <form

@@ -34,13 +34,7 @@ export function makeRouter(qc: QueryClient) {
     id: 'app',
     beforeLoad: async ({ location }) => {
       const me = await qc.fetchQuery({ queryKey: meKey, queryFn: fetchMe, staleTime: 30_000 })
-      if (me) {
-        // A session still on its initial password is sent to change it first.
-        if (me.via === 'session' && me.must_change && !location.pathname.endsWith('/account')) {
-          throw redirect({ href: `${base}/account` })
-        }
-        return
-      }
+      if (me) return
       if (embed) postToParent({ type: 'auth' })
       throw redirect({ href: `${base}/login?next=${encodeURIComponent(location.pathname)}` })
     },

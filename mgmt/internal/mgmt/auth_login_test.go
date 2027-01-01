@@ -23,13 +23,13 @@ func login(t *testing.T, e *env, user, pass string) string {
 func TestSeedAdminAndLogin(t *testing.T) {
 	e := newEnv(t)
 
-	// The node seeds admin/admin with the change flag set.
+	// The node seeds admin/admin (an administrator, no forced password change).
 	db, err := e.s.loadAuthDB()
 	if err != nil || db.Users["admin"] == nil {
 		t.Fatalf("no seeded admin: %v", err)
 	}
-	if !db.Users["admin"].MustChange || db.Users["admin"].Role != roleAdmin {
-		t.Fatalf("seeded admin not admin/must-change: %+v", db.Users["admin"])
+	if db.Users["admin"].Role != roleAdmin || db.Users["admin"].MustChange {
+		t.Fatalf("seeded admin wrong: %+v", db.Users["admin"])
 	}
 
 	// Wrong password is refused; the right one signs in.
@@ -46,7 +46,7 @@ func TestSeedAdminAndLogin(t *testing.T) {
 	}
 	var me meView
 	_ = json.Unmarshal(body, &me)
-	if me.Username != "admin" || me.Via != "session" || !me.MustChange {
+	if me.Username != "admin" || me.Via != "session" || me.MustChange {
 		t.Fatalf("me: %+v", me)
 	}
 	if code, body := e.do(t, "GET", "/api/v1/status", tok, nil); code != 200 {

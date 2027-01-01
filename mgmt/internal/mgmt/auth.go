@@ -162,9 +162,9 @@ func (s *Server) saveAuthDB(db *authDB) error {
 }
 
 // seedAdmin creates the first administrator when the node has no accounts yet,
-// so a person can sign in immediately. It is admin/admin with the change flag
-// set: the first login is refused its usual run of the UI until the password is
-// changed. It never overwrites or resets an account that already exists.
+// so a person can sign in immediately with admin/admin. Changing that password
+// is left to the person (My Account), not forced. It never overwrites or resets
+// an account that already exists.
 func (s *Server) seedAdmin() error {
 	return s.mutateAuthDB(func(db *authDB) (bool, error) {
 		if len(db.Users) > 0 {
@@ -175,7 +175,7 @@ func (s *Server) seedAdmin() error {
 			return false, err
 		}
 		now := s.cfg.Now()
-		db.Users["admin"] = &authUser{Username: "admin", Hash: h, Role: roleAdmin, MustChange: true, Created: now, PasswordAt: now}
+		db.Users["admin"] = &authUser{Username: "admin", Hash: h, Role: roleAdmin, Created: now, PasswordAt: now}
 		return true, nil
 	})
 }
