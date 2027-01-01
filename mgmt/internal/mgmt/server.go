@@ -155,6 +155,7 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /api/v1/ha/leave", own(s.haLeave))
 	m.HandleFunc("GET /api/v1/ha/health", own(s.haHealth))
 	m.HandleFunc("POST /api/v1/ha/role", own(s.haSetRole))
+	m.HandleFunc("GET /api/v1/ha/role", s.haRole) // public: the peer's "ha leave" precheck reads it (no secret)
 
 	// the join-code pairing (hapairing.go): the operator's side, with the owner token
 	m.HandleFunc("GET /api/v1/ha/pairing", own(s.haPairingGet))

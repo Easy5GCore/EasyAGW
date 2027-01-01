@@ -115,6 +115,23 @@ func addrText(a netip.Addr) string {
 	return ""
 }
 
+// haRole is the public GET /ha/role: this node's role as its HA controller
+// reports it, in the shape hapair.PeerAnswer reads. It holds no secret (the
+// WireGuard key is a public key), so it needs no owner token: "ha leave" on
+// the other node asks it over the management path to learn whether this node
+// still counts it as its peer and still hears it.
+func (s *Server) haRole(w http.ResponseWriter, _ *http.Request) {
+	role := s.haControl().Role()
+	s.json(w, 200, map[string]any{
+		"paired":              role.Paired,
+		"node":                role.Node,
+		"role":                role.Role,
+		"peer_wireguard_key":  role.PeerWireGuardKey,
+		"peer_lost":           role.PeerLost,
+		"peer_silent_seconds": role.PeerSilentSeconds,
+	})
+}
+
 // haSwitchover is POST /ha/switchover ({"target": "a"|"b"}, optional): the controller hands the role over. A target
 // that is active already changes nothing, so asking twice never hands the role back.
 func (s *Server) haSwitchover(w http.ResponseWriter, r *http.Request, _ *Owner) {
