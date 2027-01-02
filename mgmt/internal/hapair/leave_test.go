@@ -74,7 +74,7 @@ func TestLeaveAfterThePeerDissolved(t *testing.T) {
 	}
 	// No identity: the join-code offer works again.
 	for _, p := range []string{hanode.Path, hanode.ConfigDir, hanode.WireGuardKeyFile, ha.StateFile, SoftdogLoadFile, NoAutoUpgradeFile,
-		hanet.TargetPath, hanode.ActiveTargetWants, hanode.ActiveMarker, filepath.Join(NetworkDir, "05-easyims-ha0.netdev")} {
+		hanet.TargetPath, hanode.ActiveTargetWants, hanode.ActiveMarker, filepath.Join(NetworkDir, "10-ha0.netdev")} {
 		if h.exists(p) {
 			t.Errorf("%s is still there", p)
 		}
@@ -153,7 +153,7 @@ func TestLeaveRefusals(t *testing.T) {
 		"active":                    {mod: func(h *host) { h.status.Role = ha.RoleActive }, force: true, want: "this node is active"},
 		"promoting":                 {mod: func(h *host) { h.status.Role = ha.RolePromoting }, force: true, want: "this node is promoting"},
 		"demoting":                  {mod: func(h *host) { h.status.Role = ha.RoleDemoting }, force: true, want: "demoting"},
-		"core runs, controller off": {mod: func(h *host) { h.fresh, h.target = false, "active" }, force: true, want: "the IMS runs on this node"},
+		"core runs, controller off": {mod: func(h *host) { h.fresh, h.target = false, "active" }, force: true, want: "the gateway runs on this node"},
 		"network change pending":    {mod: func(h *host) { h.put(NetPending, "tx1\n", 0o644) }, force: true, want: "waits for confirmation"},
 		"peer hears this node": {mgmt: func(own string) *PeerAnswer {
 			return &PeerAnswer{Paired: true, Node: "a", Role: "active", PeerWireGuardKey: own, PeerSilentSeconds: secs(1)}

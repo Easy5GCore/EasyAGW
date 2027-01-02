@@ -153,11 +153,11 @@ func TestRekeyBothNodes(t *testing.T) {
 	// The link's files carry the new public keys.
 	an, _ := hanode.Load(p.a.path(hanode.Path))
 	bPub, _ := WireGuardPublic(newB)
-	if an.Peer.WireGuardKey != bPub || !strings.Contains(p.a.get(filepath.Join(NetworkDir, "05-easyims-ha0.netdev")), bPub) {
+	if an.Peer.WireGuardKey != bPub || !strings.Contains(p.a.get(filepath.Join(NetworkDir, "10-ha0.netdev")), bPub) {
 		t.Error("node a's pair link does not carry node b's new key")
 	}
 	aPub, _ := WireGuardPublic(newA)
-	if !strings.Contains(p.b.get(filepath.Join(NetworkDir, "05-easyims-ha0.netdev")), aPub) {
+	if !strings.Contains(p.b.get(filepath.Join(NetworkDir, "10-ha0.netdev")), aPub) {
 		t.Error("node b's pair link does not carry node a's new key")
 	}
 	// Message order, and the state is gone on both nodes.

@@ -12,7 +12,6 @@ import (
 	"github.com/Easy5GCore/EasyAGW/mgmt/internal/hanet"
 	"github.com/Easy5GCore/EasyCore-HA/ha"
 	"github.com/Easy5GCore/EasyCore-HA/hactl"
-	"github.com/Easy5GCore/EasyCore-HA/hadb"
 	"github.com/Easy5GCore/EasyCore-HA/hanode"
 )
 
@@ -184,7 +183,7 @@ func TestReplacePeer(t *testing.T) {
 	if err != nil || n.Peer.WireGuardKey != newPub || n.Peer.Hostname != "core-b2" || n.Peer.Management != mgmtB {
 		t.Fatalf("node.yaml %+v %v", n.Peer, err)
 	}
-	if !strings.Contains(h.get(filepath.Join(NetworkDir, "05-easyims-ha0.netdev")), newPub) {
+	if !strings.Contains(h.get(filepath.Join(NetworkDir, "10-ha0.netdev")), newPub) {
 		t.Errorf("the pair link does not carry the new key: %v", tree(t, h.path(NetworkDir)))
 	}
 	// Idempotent: the same key again is fine even with the peer heard.
@@ -238,15 +237,20 @@ func TestSetTransitBFD(t *testing.T) {
 
 func TestListArchives(t *testing.T) {
 	h := newHost(t)
-	h.put(filepath.Join(hadb.ArchiveDir, "20261220T101500Z", "REASON"), "errant transactions\n", 0o600)
-	h.put(filepath.Join(hadb.ArchiveDir, "20261220T101500Z", "mariadb.sql"), "-- dump\n", 0o600)
-	h.put(filepath.Join(hadb.ArchiveDir, "20261221T080000Z", "REASON"), "operator\n", 0o600)
+	// EasyAGW is DB-less: it keeps no database archives, only the identity
+	// and keys a dissolve or a leave set aside. List those, newest first.
+	h.put(filepath.Join(LeftDir, "20261220T101500Z", "REASON"), "this node left the pair\n", 0o600)
+	h.put(filepath.Join(LeftDir, "20261220T101500Z", "node.yaml"), "id: a\n", 0o600)
+	h.put(filepath.Join(DissolvedDir, "20261221T080000Z", "REASON"), "operator\n", 0o600)
 	as, err := ListArchives(h.root)
 	if err != nil || len(as) != 2 {
 		t.Fatalf("%v %v", as, err)
 	}
-	if as[0].Name != "20261221T080000Z" || as[1].Reason != "errant transactions" || as[1].Bytes == 0 {
-		t.Errorf("%+v", as)
+	if as[0].Name != "20261221T080000Z" || as[0].Kind != "dissolve" {
+		t.Errorf("newest: %+v", as[0])
+	}
+	if as[1].Reason != "this node left the pair" || as[1].Kind != "leave" || as[1].Bytes == 0 {
+		t.Errorf("%+v", as[1])
 	}
 	empty, err := ListArchives(t.TempDir())
 	if err != nil || len(empty) != 0 {

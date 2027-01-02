@@ -33,8 +33,8 @@ var (
 	floatN2, floatN3     = "203.0.113.20/32", "203.0.113.21/32"
 	floatDNS             = "203.0.113.22/32"
 	upstream, foreignRID = netip.MustParseAddr("198.51.100.1"), netip.MustParseAddr("198.51.100.99")
-	n2File, dnsFile      = "05-easyims-dummy-n2.network", "05-easyims-dummy-dns.network"
-	loopFile, transitNet = "05-easyims-dummy-bgp.network", "05-easyims-ens19.network"
+	n2File, dnsFile      = "10-dummy-n2.network", "10-dummy-dns.network"
+	loopFile, transitNet = "10-dummy-bgp.network", "10-ens19.network"
 )
 
 // Test secrets: none of them may appear in any output.
@@ -622,8 +622,6 @@ func TestBundleRoundTrip(t *testing.T) {
 		t.Error("WireGuard keys not carried")
 	case b.PairKey != strings.TrimSpace(h.get(ha.PairKeyFile)):
 		t.Error("pair key not carried")
-	case b.ReplPassword != "pw-ha_repl-0123456789" && b.ReplPassword != strings.TrimSpace(h.get(hadb.SecretPath(hadb.SecretRepl))):
-		t.Error("replication password not carried")
 	case b.KEK != fmt.Sprintf("%x", testKEK):
 		t.Error("KEK not carried")
 	case b.TransitInterface != "ens19" || b.TransitPrefixLen != 24:
@@ -711,7 +709,7 @@ func TestJoin(t *testing.T) {
 	if !strings.Contains(h.get(filepath.Join(NetworkDir, transitNet)), "Address="+transitB.String()+"/24") {
 		t.Errorf("transit file:\n%s", h.get(filepath.Join(NetworkDir, transitNet)))
 	}
-	if h.get(filepath.Join(NetworkDir, "05-easyims-ha0.netdev")) == "" {
+	if h.get(filepath.Join(NetworkDir, "10-ha0.netdev")) == "" {
 		t.Error("no pair link")
 	}
 	if normalizeKEK(h.kek) != fmt.Sprintf("%x", testKEK) {

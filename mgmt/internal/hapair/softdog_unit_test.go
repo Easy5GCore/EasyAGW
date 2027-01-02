@@ -13,7 +13,7 @@ import (
 // loads it with an explicit modprobe (which ignores the blacklist), outside
 // its sandbox (ProtectKernelModules), on every start.
 func TestControllerUnitLoadsSoftdog(t *testing.T) {
-	b, err := os.ReadFile("../../packaging/systemd/easyims-ha.service")
+	b, err := os.ReadFile("../../../systemd/easyagw-ha.service")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,7 +22,7 @@ func TestControllerUnitLoadsSoftdog(t *testing.T) {
 		switch strings.TrimSpace(l) {
 		case "ExecStartPre=-+/usr/sbin/modprobe softdog":
 			pre = i
-		case "ExecStart=/usr/bin/easyims-agent ha":
+		case "ExecStart=/usr/local/bin/easyagw-api ha":
 			start = i
 		}
 	}
