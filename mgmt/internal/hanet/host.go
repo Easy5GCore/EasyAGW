@@ -218,16 +218,3 @@ func writeRoleFile(path, role string) (changed bool, err error) {
 	}
 	return true, nil
 }
-
-// readRoleFile is the role the file says ("" when missing or not a role).
-func readRoleFile(path string) string {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	r := strings.ToLower(strings.TrimSpace(string(b)))
-	if r == "active" || r == "standby" {
-		return r
-	}
-	return ""
-}
