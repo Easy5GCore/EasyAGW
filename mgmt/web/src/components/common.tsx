@@ -80,12 +80,16 @@ export function JobPanel({ id, onDone }: { id: string; onDone?: (j: Job) => void
 
 export interface Section { id: string; label: string; content: ReactNode }
 
-/** SectionLayout puts a page's sections in a second, resizable and collapsible navbar (no top tab strip). */
-export function SectionLayout({ id, sections, header, footer }: { id: string; sections: Section[]; header: ReactNode; footer?: ReactNode }) {
+/** SectionLayout puts a page's sections in a second, resizable and collapsible navbar (no top tab strip).
+ * Uncontrolled by default (it remembers the section in ?section=); pass current+onSelect to control it, so a page
+ * can move between sections itself (e.g. a single node's "make a pair" jumping to Pairing). */
+export function SectionLayout({ id, sections, header, footer, current, onSelect }: { id: string; sections: Section[]; header: ReactNode; footer?: ReactNode; current?: string; onSelect?: (id: string) => void }) {
   const [sel, setSel] = useState(() => new URLSearchParams(location.search).get('section') ?? '')
-  const cur = sections.find((s) => s.id === sel) ?? sections[0]
+  const active = current ?? sel
+  const cur = sections.find((s) => s.id === active) ?? sections[0]
   const pick = (s: string) => {
-    setSel(s)
+    if (onSelect) onSelect(s)
+    else setSel(s)
     const u = new URL(location.href)
     u.searchParams.set('section', s)
     history.replaceState(history.state, '', u)
